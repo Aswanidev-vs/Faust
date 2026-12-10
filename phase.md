@@ -110,11 +110,11 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 - [x] `internal/format/hfconfig` (stdlib encoding/json, explicit presence/type checks, HF defaults).
 - [x] `internal/mmapx` integration for weight residency (ggufx).
 - [x] Tokenizer stack (`internal/tokenizer`): GGUF KV builder, HF tokenizer.json subset, SentencePiece `.model` wire reader, bounded BPE encode/decode. (Offline tiktoken ranks: not implemented — no counting use case yet; tracked as open issue.)
-- [x] First architecture adapter `arch/llama`: layer-0 RMSNorm→MatVec(Q)→SiLU IR from GGUF/Safetensors+config (full transformer is Phase 3).
+- [x] First architecture adapter `models/llama`: layer-0 RMSNorm→MatVec(Q)→SiLU IR from GGUF/Safetensors+config (full transformer is Phase 3).
 - [x] Fuzz harnesses for all parsers (`FuzzGGUFHeader`, `FuzzOpen`, `FuzzFromSentencePiece`, `FuzzFromHFJSON`).
 - [x] Exit criteria: tiny GGUF + sharded Safetensors load to identical IR (deep-equal test); pickle magic rejected at sniffing (`format.Sniff`/`ErrPickle`); adapter graph runs on the Phase 1 executor vs a float64 hand oracle with 0 allocs/run.
 - [ ] ≥10 min/target fuzz soaks: 5 s smoke runs passed per target at this gate; long soaks run as CI soak jobs (open issue).
-- Evidence: `gofmt -l .` empty; `go vet ./...` clean; `go test ./... -count=1` all packages ok; `go test -race ./internal/format/... ./internal/tokenizer/... ./arch/... -count=1` ok; fuzz smoke (5 s/target) PASS ×3.
+- Evidence: `gofmt -l .` empty; `go vet ./...` clean; `go test ./... -count=1` all packages ok; `go test -race ./internal/format/... ./internal/tokenizer/... ./models/... -count=1` ok; fuzz smoke (5 s/target) PASS ×3.
 
 ---
 

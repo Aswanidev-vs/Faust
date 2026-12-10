@@ -6,12 +6,12 @@ import (
 	"reflect"
 	"testing"
 
-	"faust/arch/llama"
 	"faust/internal/format/fixture"
 	"faust/internal/format/ggufx"
 	"faust/internal/format/hfconfig"
 	"faust/internal/format/safetensors"
 	"faust/internal/kern"
+	"faust/models/llama"
 )
 
 const hidden = 4

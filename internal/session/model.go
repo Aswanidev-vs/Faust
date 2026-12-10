@@ -1,7 +1,7 @@
 // Package session runs Llama-class decode over validated weights: prefill,
 // autoregressive steps through the Phase 1 scalar kernels, a block-paged KV
 // cache, and sampling. It is the Phase 3 runtime (ARCHITECTURE.md §11); the
-// arch/llama IR adapter remains the static-graph demo path.
+// models/llama IR adapter remains the static-graph demo path.
 package session
 
 import (

@@ -77,7 +77,7 @@ faust/                          module root; package faust = public SDK
 │   ├── media/                  ffmpeg/ffprobe subprocess lifecycle
 │   ├── audio/ vision/          STFT/mel, image preprocessing on tensor engine
 │   └── bench/                  llama.cpp comparison harness
-├── arch/                       adapters: llama, qwen, mistral, gemma, …
+├── models/                     adapters: llama, qwen, mistral, gemma, …
 ├── cmd/
 │   ├── faust/                  CLI: inspect model, run inference, list devices
 │   ├── faust-bench/            benchmark runner (§14)

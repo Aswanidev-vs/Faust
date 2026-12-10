@@ -34,7 +34,7 @@
 | `internal/native/` | kern-agent | Only importer of purego/CGO |
 | `internal/media/`, `internal/audio/`, `internal/vision/` | media-agent | FFmpeg subprocess boundary; stdlib image |
 | `internal/bench/` | bench-agent | llama.cpp comparison harness (§14) |
-| `arch/llama|qwen|mistral|gemma/` | core-agent | Model adapters (§11) |
+| `models/llama|qwen|mistral|gemma/` | core-agent | Model adapters (§11) |
 | `testdata/` | fixture owner per format | Tiny fixtures + fuzz seeds |
 | `poc/simd/`, `poc/vulkan/` | poc-agents | Throwaway PoCs; conclusions promote to `docs/`, code does not ship |
 | `docs/contract.md` | scaffold-agent (this file) | Amend only with parent coordination |

@@ -180,7 +180,7 @@ faust/                          module root; package faust = public SDK (§13)
 │   ├── audio/                  STFT/mel/FFT-preprocessing on tensor engine (§12)
 │   ├── vision/                 image preprocessing kernels (§12)
 │   └── bench/                  llama.cpp comparison harness (§14)
-├── arch/                       architecture adapters: llama, qwen, mistral, gemma, … (§11)
+├── models/                     architecture adapters: llama, qwen, mistral, gemma, … (§11)
 │   ├── llama/  qwen/  mistral/  gemma/
 ├── cmd/
 │   ├── faust/                  CLI: inspect model, run inference, list devices
@@ -468,7 +468,7 @@ LLM inference is the first fully functional use case (PRD §6), built entirely o
 
 ### 11.1 Model adapters
 
-Each architecture family (Llama, Qwen, Mistral, Gemma, other decoder-only transformers per PRD §6) is an adapter in `arch/<family>/` that turns validated weights + config into the IR graph: embedding, per-layer RMSNorm → attention (MHA/GQA) → residual, RoPE position application, SwiGLU-class MLP, final norm + LM head. Adapters declare quantized-weight expectations (which GGML types their tensors carry) and KV requirements (layers, heads, head-dim, rope params). A new family = new adapter package + oracle tests against a reference implementation; core runtime unchanged (PRD §5 non-coupling rule).
+Each architecture family (Llama, Qwen, Mistral, Gemma, other decoder-only transformers per PRD §6) is an adapter in `models/<family>/` that turns validated weights + config into the IR graph: embedding, per-layer RMSNorm → attention (MHA/GQA) → residual, RoPE position application, SwiGLU-class MLP, final norm + LM head. Adapters declare quantized-weight expectations (which GGML types their tensors carry) and KV requirements (layers, heads, head-dim, rope params). A new family = new adapter package + oracle tests against a reference implementation; core runtime unchanged (PRD §5 non-coupling rule).
 
 ### 11.2 Execution phases
 
