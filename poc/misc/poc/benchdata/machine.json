@@ -1,0 +1,11 @@
+{
+  "cpu": "AMD Ryzen 5 5600H with Radeon Graphics",
+  "cpu_cores": 12,
+  "ram_gb": 13,
+  "gpu": "AMD Radeon Graphics 1.4.357",
+  "os": "windows/amd64",
+  "go": "go1.27.5",
+  "git_sha": "5079a1b-dirty",
+  "gcc": "gcc (Rev8, Built by MSYS2 project) 15.2.0",
+  "arch": "amd64"
+}
