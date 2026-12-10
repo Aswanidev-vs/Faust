@@ -242,7 +242,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `08afbd7` | P2 | ggufx + safetensors + hfconfig + tokenizer + llama adapter + mmapx residency |
 | `b440d87` | P3 | public faust API + session decode + kvcache + attention + sampling + B11 harness |
 | `80a24e7` | P4 | SIMD dot tier + Q8_0 fused kernel + parallel MatVec + blocked MatMul + GC config |
-| `PENDING` | P5 | vkbackend device manager (faust_vulkan) + hw probe wiring |
+| `6a5a175` | P5 | vkbackend device manager (faust_vulkan) + hw probe wiring |
 
 ---
 
