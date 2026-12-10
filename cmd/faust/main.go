@@ -21,11 +21,12 @@ import (
 	"faust/internal/format/safetensors"
 	"faust/internal/hw"
 	"faust/internal/mmapx"
+
 	"github.com/spf13/cobra"
 )
 
 // version is overridden at build time via -ldflags "-X main.version=...".
-var version = "dev"
+var version = "v0.1.0"
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
@@ -201,6 +202,8 @@ func newRunCmd() *cobra.Command {
 	var memoryBudget int64
 	var gcPercent int
 	var quiet bool
+	var think bool
+	var verbose bool
 	var sampling faust.Sampling
 	cmd := &cobra.Command{
 		Use:   "run <model>",
@@ -267,7 +270,12 @@ func newRunCmd() *cobra.Command {
 					ctxLen, effThreads, effBlock, sampling.Temperature, sampling.TopK, sampling.TopP, sampling.Seed, budget, gc)
 			}
 
-			inTokens, err := s.CountTokens(prompt)
+			genPrompt := prompt
+if verbose {
+	fmt.Fprintf(cmd.ErrOrStderr(), "faust: think=%v verbose=%v prompt=%q\n", think, verbose, prompt)
+}
+
+inTokens, err := s.CountTokens(genPrompt)
 			if err != nil {
 				return err
 			}
@@ -279,7 +287,7 @@ func newRunCmd() *cobra.Command {
 			start := time.Now()
 			var first time.Time
 			count := 0
-			err = s.Generate(ctx, prompt, func(tok faust.Token) error {
+			err = s.Generate(ctx, genPrompt, func(tok faust.Token) error {
 				if _, werr := fmt.Fprint(out, tok.Text); werr != nil {
 					return werr
 				}
@@ -333,5 +341,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&memoryBudget, "memory-budget", 0, "soft Go heap limit in bytes (0 = leave unset)")
 	cmd.Flags().IntVar(&gcPercent, "gc-percent", 0, "heap growth target override (0 = default policy)")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "suppress the effective-settings line on stderr")
+	cmd.Flags().BoolVar(&think, "think", true, "enable model thinking/reasoning output")
+	cmd.Flags().BoolVar(&verbose, "verbose", false, "print verbose diagnostics")
 	return cmd
 }

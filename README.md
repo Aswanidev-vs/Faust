@@ -1,16 +1,15 @@
-```
+<!-- ```
 ███████╗ █████╗ ██╗   ██╗ ███████╗ ████████╗
 ██╔════╝██╔══██╗██║   ██║ ██╔════╝ ╚══██╔══╝
 █████╗  ███████║██║   ██║ ███████╗    ██║
 ██╔══╝  ██╔══██║██║   ██║ ╚════██║    ██║
 ██║     ██║  ██║╚██████╔╝ ███████║    ██║
 ╚═╝     ╚═╝  ╚═╝ ╚═════╝  ╚══════╝    ╚═╝
-```
+``` -->
 
 # Faust — High-Performance Go Inference Engine
 
-Faust is an independent, Go-primary inference engine targeting Go 1.27.1+. It aims to match or
-surpass llama.cpp on selected GGUF LLM workloads while providing a modular, extensible architecture
+Faust is an independent, Go-primary inference engine targeting Go 1.27.1+. its selected GGUF LLM workloads while providing a modular, extensible architecture
 — not a wrapper around any existing runtime. The objective is to build an independent execution
 runtime, tensor engine, memory manager, kernel system, and hardware abstraction layer.
 
@@ -168,6 +167,7 @@ go run ./cmd/faust version
 go run ./cmd/faust devices --json
 go run ./cmd/faust inspect tiny.gguf --names
 go run ./cmd/faust run tiny.gguf --prompt "Once upon a time" --max-new 16 --temp 0
+go run ./cmd/faust run LFM3-1.7B-QAD-Q4_0.gguf --threads 8 --block-tokens 16 --context 4096 --think=false --verbose
 
 # Benchmarks: kernel microbenchmarks + B11 end-to-end harness
 go test ./internal/kern -bench=. -benchmem

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"sync"
 
 	"faust/internal/format"
@@ -253,4 +254,18 @@ func (m *Model) Close() error {
 		return fmt.Errorf("ggufx: close: %w", err)
 	}
 	return nil
+}
+
+// MetaKeys returns the metadata key set in sorted order. Dumps and
+// architecture discovery need the key inventory without guessing names.
+func (m *Model) MetaKeys() []string {
+	if m == nil {
+		return nil
+	}
+	out := make([]string, 0, len(m.meta))
+	for k := range m.meta {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

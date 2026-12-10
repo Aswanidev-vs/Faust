@@ -256,12 +256,16 @@ func loadSafetensors(path string, budget int64) (*Model, error) {
 	return &Model{sm: sm, bpe: bpe}, nil
 }
 
-// configFromGGUF reads the Llama-class hyperparameters GGUF stores under the
-// `llama.*` namespace into the same Config the HF json path produces.
+// configFromGGUF reads model hyperparameters GGUF stores under the
+// architecture namespace into the same Config the HF json path produces.
 func configFromGGUF(g *ggufx.Model) (*hfconfig.Config, error) {
-	arch, _ := g.Meta("general.architecture")
-	if arch != "" && arch != "llama" {
-		return nil, fmt.Errorf("faust: unsupported GGUF architecture %q (only llama)", arch)
+	rawArch, _ := g.Meta("general.architecture")
+	archStr, _ := rawArch.(string)
+	if archStr == "" {
+		archStr = "llama"
+	}
+	if archStr != "llama" && archStr != "lfm3" {
+		return nil, fmt.Errorf("faust: unsupported GGUF architecture %q (only llama, lfm3)", archStr)
 	}
 	metaInt := func(key string) int {
 		v, _ := g.Meta(key)
@@ -274,27 +278,109 @@ func configFromGGUF(g *ggufx.Model) (*hfconfig.Config, error) {
 		}
 		return toFloat(v)
 	}
-	cfg := &hfconfig.Config{
-		ModelType:         "llama",
-		HiddenSize:        metaInt("llama.embedding_length"),
-		IntermediateSize:  metaInt("llama.feed_forward_length"),
-		NumHiddenLayers:   metaInt("llama.block_count"),
-		NumAttentionHeads: metaInt("llama.attention.head_count"),
-		NumKeyValueHeads:  metaInt("llama.attention.head_count_kv"),
-		RMSNormEps:        metaFloat("llama.attention.layer_norm_rms_epsilon", 1e-5),
-		RopeTheta:         metaFloat("llama.rope.freq_base", 10000),
-		EOS:               metaIntDefault(g, "tokenizer.ggml.eos_token_id", -1),
+	prefix := archStr + "."
+
+	if archStr == "llama" {
+		cfg := &hfconfig.Config{
+			ModelType:         "llama",
+			HiddenSize:        metaInt(prefix + "embedding_length"),
+			IntermediateSize:  metaInt(prefix + "feed_forward_length"),
+			NumHiddenLayers:   metaInt(prefix + "block_count"),
+			NumAttentionHeads: metaInt(prefix + "attention.head_count"),
+			NumKeyValueHeads:  metaInt(prefix + "attention.head_count_kv"),
+			RMSNormEps:        metaFloat(prefix+"attention.layer_norm_rms_epsilon", 1e-5),
+			RopeTheta:         metaFloat(prefix+"rope.freq_base", 10000),
+			EOS:               metaIntDefault(g, "tokenizer.ggml.eos_token_id", -1),
+		}
+		if cfg.NumKeyValueHeads <= 0 {
+			cfg.NumKeyValueHeads = cfg.NumAttentionHeads
+		}
+		if cfg.HiddenSize <= 0 || cfg.IntermediateSize <= 0 || cfg.NumHiddenLayers <= 0 ||
+			cfg.NumAttentionHeads <= 0 || cfg.NumKeyValueHeads <= 0 {
+			return nil, fmt.Errorf("faust: GGUF is missing llama dimensions (hidden=%d ffn=%d layers=%d heads=%d kv=%d)",
+				cfg.HiddenSize, cfg.IntermediateSize, cfg.NumHiddenLayers, cfg.NumAttentionHeads, cfg.NumKeyValueHeads)
+		}
+		if cfg.NumAttentionHeads%cfg.NumKeyValueHeads != 0 {
+			return nil, fmt.Errorf("faust: heads %d not a multiple of kv heads %d", cfg.NumAttentionHeads, cfg.NumKeyValueHeads)
+		}
+		return cfg, nil
 	}
-	if cfg.NumKeyValueHeads <= 0 {
-		cfg.NumKeyValueHeads = cfg.NumAttentionHeads
+
+	// lfm3
+	kvHeads := 0
+	if raw, ok := g.Meta(prefix + "attention.head_count_kv"); ok {
+		switch v := raw.(type) {
+		case []int32:
+			for _, x := range v {
+				if x > 0 {
+					kvHeads = int(x)
+					break
+				}
+			}
+		case int32:
+			if v > 0 {
+				kvHeads = int(v)
+			}
+		default:
+			kvHeads = toInt(raw)
+		}
+	}
+	if kvHeads <= 0 {
+		kvHeads = metaInt(prefix + "attention.head_count")
+	}
+	headDim := metaInt(prefix + "attention.key_length")
+	if headDim <= 0 {
+		hc := metaInt(prefix + "attention.head_count")
+		if hc > 0 {
+			headDim = metaInt(prefix + "embedding_length") / hc
+		}
+	}
+	convL := metaInt(prefix + "shortconv.l_cache")
+	if convL <= 0 {
+		convL = 7
+	}
+	sliding := metaInt(prefix + "attention.sliding_window")
+	if sliding <= 0 {
+		sliding = 256
+	}
+	cfg := &hfconfig.Config{
+		ModelType:         "lfm3",
+		HiddenSize:        metaInt(prefix + "embedding_length"),
+		IntermediateSize:  metaInt(prefix + "feed_forward_length"),
+		NumHiddenLayers:   metaInt(prefix + "block_count"),
+		NumAttentionHeads: metaInt(prefix + "attention.head_count"),
+		NumKeyValueHeads:  kvHeads,
+		RMSNormEps:        metaFloat(prefix+"attention.layer_norm_rms_epsilon", 1e-5),
+		RopeTheta:         metaFloat(prefix+"rope.freq_base", 1e6),
+		EOS:               metaIntDefault(g, "tokenizer.ggml.eos_token_id", -1),
+		TieWordEmbeddings: true,
+		HeadDim:           headDim,
+		SlidingWindow:     sliding,
+		ConvLCache:        convL,
 	}
 	if cfg.HiddenSize <= 0 || cfg.IntermediateSize <= 0 || cfg.NumHiddenLayers <= 0 ||
 		cfg.NumAttentionHeads <= 0 || cfg.NumKeyValueHeads <= 0 {
-		return nil, fmt.Errorf("faust: GGUF is missing llama dimensions (hidden=%d ffn=%d layers=%d heads=%d kv=%d)",
+		return nil, fmt.Errorf("faust: GGUF is missing lfm3 dimensions (hidden=%d ffn=%d layers=%d heads=%d kv=%d)",
 			cfg.HiddenSize, cfg.IntermediateSize, cfg.NumHiddenLayers, cfg.NumAttentionHeads, cfg.NumKeyValueHeads)
 	}
 	if cfg.NumAttentionHeads%cfg.NumKeyValueHeads != 0 {
 		return nil, fmt.Errorf("faust: heads %d not a multiple of kv heads %d", cfg.NumAttentionHeads, cfg.NumKeyValueHeads)
+	}
+	t := true
+	cfg.UseSandwichNorm = &t
+	cfg.UseAttentionGate = &t
+	// layer types derived in hfconfig.Load; for direct GGUF, derive here too.
+	if cfg.LayerTypes == nil {
+		cfg.LayerTypes = make([]string, cfg.NumHiddenLayers)
+		for i := 0; i < cfg.NumHiddenLayers; i++ {
+			if i%4 == 2 {
+				cfg.LayerTypes[i] = "full_attention"
+			} else if i%4 == 0 && i > 0 {
+				cfg.LayerTypes[i] = "sliding_attention"
+			} else {
+				cfg.LayerTypes[i] = "conv"
+			}
+		}
 	}
 	return cfg, nil
 }

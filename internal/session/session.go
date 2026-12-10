@@ -49,6 +49,9 @@ type Session struct {
 	vScr   []float32
 	logits []float32
 	probs  []float32
+
+	// LFM3 conv state per layer: (L-1)*hidden floats.
+	convStates [][]float32
 }
 
 // Option tunes a Session at construction. Tuning must never change the
@@ -131,6 +134,19 @@ func NewSession(m *Model, bpe *tokenizer.BPE, sampling Sampling, ctxLen int, opt
 		vScr:    make([]float32, kvWidth*ctxLen),
 		logits:  make([]float32, m.vocab),
 		probs:   make([]float32, m.vocab),
+	}
+	if m.modelType == "lfm3" {
+		s.convStates = make([][]float32, len(m.layers))
+		for li := range m.layers {
+			if m.layers[li].layerType != "conv" {
+				continue
+			}
+			L := m.convLCache
+			if L <= 1 {
+				L = 2
+			}
+			s.convStates[li] = make([]float32, (L-1)*m.hidden)
+		}
 	}
 	return s, nil
 }
@@ -288,6 +304,9 @@ func (s *Session) Generate(ctx context.Context, prompt string, maxNew int, fn fu
 // step advances one token through the transformer and returns the logits
 // buffer (valid until the next step).
 func (s *Session) step(tokenID int) ([]float32, error) {
+	if s.m.modelType == "lfm3" {
+		return s.stepLFM3(tokenID)
+	}
 	m := s.m
 	pos := s.pos
 	copy(s.x, m.emb[tokenID*m.hidden:(tokenID+1)*m.hidden])

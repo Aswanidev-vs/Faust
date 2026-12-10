@@ -12,18 +12,26 @@ import (
 // carry their Hugging Face defaults after Load; required fields must be present
 // and positive.
 type Config struct {
-	ModelType         string  `json:"model_type"`
-	HiddenSize        int     `json:"hidden_size"`
-	IntermediateSize  int     `json:"intermediate_size"`
-	NumHiddenLayers   int     `json:"num_hidden_layers"`
-	NumAttentionHeads int     `json:"num_attention_heads"`
-	NumKeyValueHeads  int     `json:"num_key_value_heads"`
+	ModelType         string   `json:"model_type"`
+	HiddenSize        int      `json:"hidden_size"`
+	IntermediateSize  int      `json:"intermediate_size"`
+	NumHiddenLayers   int      `json:"num_hidden_layers"`
+	NumAttentionHeads int      `json:"num_attention_heads"`
+	NumKeyValueHeads  int      `json:"num_key_value_heads"`
 	RMSNormEps        float64 `json:"rms_norm_eps"`
 	RopeTheta         float64 `json:"rope_theta"`
-	VocabSize         int     `json:"vocab_size"`
-	BOS               int     `json:"bos_token_id"`
-	EOS               int     `json:"eos_token_id"`
-	TieWordEmbeddings bool    `json:"tie_word_embeddings"`
+	VocabSize         int      `json:"vocab_size"`
+	BOS               int      `json:"bos_token_id"`
+	EOS               int      `json:"eos_token_id"`
+	TieWordEmbeddings bool     `json:"tie_word_embeddings"`
+	// LFM3-specific (optional).
+	LayerTypes        []string `json:"layer_types"`
+	HeadDim           int      `json:"head_dim"`
+	SlidingWindow     int      `json:"sliding_window"`
+	ConvLCache        int      `json:"conv_L_cache"`
+	ConvBias          bool     `json:"conv_bias"`
+	UseSandwichNorm   *bool    `json:"use_sandwich_norm"`
+	UseAttentionGate  *bool    `json:"use_attention_gate"`
 }
 
 // Load decodes config JSON, rejecting wrong field types instead of silently
@@ -88,8 +96,39 @@ func Load(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("hfconfig: num_attention_heads %d is not a multiple of num_key_value_heads %d",
 			c.NumAttentionHeads, c.NumKeyValueHeads)
 	}
-	if c.ModelType != "" && c.ModelType != "llama" {
+	if c.ModelType != "" && c.ModelType != "llama" && c.ModelType != "lfm3" {
 		return nil, fmt.Errorf("hfconfig: unsupported model_type %q", c.ModelType)
+	}
+	if c.ModelType == "lfm3" {
+		if c.HeadDim <= 0 {
+			c.HeadDim = c.HiddenSize / c.NumAttentionHeads
+		}
+		if c.SlidingWindow <= 0 {
+			c.SlidingWindow = 256
+		}
+		if c.ConvLCache <= 0 {
+			c.ConvLCache = 7
+		}
+		if c.LayerTypes == nil {
+			c.LayerTypes = make([]string, c.NumHiddenLayers)
+			for i := 0; i < c.NumHiddenLayers; i++ {
+				if i%4 == 2 {
+					c.LayerTypes[i] = "full_attention"
+				} else if i%4 == 0 && i > 0 {
+					c.LayerTypes[i] = "sliding_attention"
+				} else {
+					c.LayerTypes[i] = "conv"
+				}
+			}
+		}
+		if c.UseSandwichNorm == nil {
+			v := true
+			c.UseSandwichNorm = &v
+		}
+		if c.UseAttentionGate == nil {
+			v := true
+			c.UseAttentionGate = &v
+		}
 	}
 	return c, nil
 }

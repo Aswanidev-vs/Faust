@@ -5,11 +5,13 @@
 package session
 
 import (
+	"encoding/binary"
 	"fmt"
 	"slices"
 
 	"faust/internal/format"
 	"faust/internal/format/hfconfig"
+	"faust/internal/quant"
 	"faust/internal/tensor"
 )
 
@@ -38,15 +40,24 @@ var (
 )
 
 type layerWeights struct {
+	layerType string
 	norm, q, k, v, o []float32
 	ffnNorm          []float32
 	gate, up, down   []float32
+	qNorm, kNorm     []float32
+	gProj            []float32
+	postOpNorm       []float32
+	postFfnNorm      []float32
+	convW            []float32
+	convBiasW        []float32
+	inProj, outProj  []float32
 }
 
 // Model is a validated Llama-class weight set ready for decode. Weights are
 // decoded to []float32 once at load; the store's borrowed bytes are not
 // retained, so the store may close independently after LoadModel.
 type Model struct {
+	modelType      string
 	cfg            *hfconfig.Config
 	eps            float32
 	hidden, inter  int
@@ -58,6 +69,12 @@ type Model struct {
 	finalNorm      []float32
 	lmHead         []float32 // nil means tied to emb
 	eos            int
+	layerTypes     []string
+	useSandwich    bool
+	useAttnGate    bool
+	convLCache     int
+	convBias       bool
+	slidingWindow  int
 }
 
 // VocabSize returns the embedding row count.
@@ -73,8 +90,8 @@ func LoadModel(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("session: nil config")
 	}
-	if store == nil {
-		return nil, fmt.Errorf("session: nil weight store")
+	if cfg.ModelType == "lfm3" {
+		return loadLFM3Model(cfg, store)
 	}
 	hidden := cfg.HiddenSize
 	if hidden <= 0 || cfg.NumAttentionHeads <= 0 || hidden%cfg.NumAttentionHeads != 0 {
@@ -206,4 +223,87 @@ func toF32(w format.Weight) ([]float32, error) {
 		return nil, fmt.Errorf("weight %q: %d floats for shape %v", w.Name, len(f), []int64(w.Shape))
 	}
 	return f, nil
+}
+
+// weightToF32 decodes a weight (F32, Q4_0, Q8_0, or Q6_K) into a flat
+// []float32 of numel elements.
+func weightToF32(w format.Weight) ([]float32, error) {
+	n, err := w.Shape.Numel()
+	if err != nil {
+		return nil, fmt.Errorf("weight %q: %w", w.Name, err)
+	}
+	if n <= 0 {
+		return nil, fmt.Errorf("weight %q: invalid numel %d", w.Name, n)
+	}
+	switch w.DType {
+	case tensor.F32:
+		return toF32(w)
+	case tensor.Q4_0:
+		dst := make([]float32, n)
+		if err := quant.DequantQ4_0(dst, w.Data); err != nil {
+			return nil, fmt.Errorf("weight %q: %w", w.Name, err)
+		}
+		return dst, nil
+	case tensor.Q8_0:
+		dst := make([]float32, n)
+		if err := quant.DequantQ8_0(dst, w.Data); err != nil {
+			return nil, fmt.Errorf("weight %q: %w", w.Name, err)
+		}
+		return dst, nil
+	case tensor.Q6_K:
+		dst := make([]float32, n)
+		if err := dequantQ6_K(dst, w.Data); err != nil {
+			return nil, fmt.Errorf("weight %q: %w", w.Name, err)
+		}
+		return dst, nil
+	default:
+		return nil, fmt.Errorf("weight %q: unsupported dtype %s", w.Name, w.DType)
+	}
+}
+
+// dequantQ6_K expands Q6_K blocks into dst.
+func dequantQ6_K(dst []float32, src []byte) error {
+	const blockSizeValues = 256
+	const blockSizeBytes = 210
+	if len(src)%blockSizeBytes != 0 {
+		return fmt.Errorf("%w: %d bytes is not a whole number of Q6_K blocks (%d)", quant.ErrLayout, len(src), blockSizeBytes)
+	}
+	want := len(src) / blockSizeBytes * blockSizeValues
+	if len(dst) != want {
+		return fmt.Errorf("%w: dst %d elements, want %d", quant.ErrLayout, len(dst), want)
+	}
+	for blk, off := 0, 0; off < len(src); blk, off = blk+1, off+blockSizeBytes {
+		b := src[off : off+blockSizeBytes]
+		d := quant.F16ToF32(binary.LittleEndian.Uint16(b[208:210]))
+		ql := b[0:128]
+		qh := b[128:192]
+		sc := b[192:208]
+		out := dst[blk*blockSizeValues:]
+		qql := ql
+		qqh := qh
+		ssc := sc
+		y := out
+		for n := 0; n < blockSizeValues; n += 128 {
+			for l := 0; l < 32; l++ {
+				is := l / 16
+				q1 := int(qql[l]&0x0F) | ((int(qqh[l]>>0) & 3) << 4)
+				q1 -= 32
+				q2 := int(qql[l+32]&0x0F) | ((int(qqh[l]>>2) & 3) << 4)
+				q2 -= 32
+				q3 := int(qql[l]>>4) | ((int(qqh[l]>>4) & 3) << 4)
+				q3 -= 32
+				q4 := int(qql[l+32]>>4) | ((int(qqh[l]>>6) & 3) << 4)
+				q4 -= 32
+				y[l] = d * float32(int8(ssc[is+0])) * float32(q1)
+				y[l+32] = d * float32(int8(ssc[is+2])) * float32(q2)
+				y[l+64] = d * float32(int8(ssc[is+4])) * float32(q3)
+				y[l+96] = d * float32(int8(ssc[is+6])) * float32(q4)
+			}
+			y = y[128:]
+			qql = qql[64:]
+			qqh = qqh[32:]
+			ssc = ssc[8:]
+		}
+	}
+	return nil
 }

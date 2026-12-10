@@ -47,8 +47,7 @@ var manPages = map[string]manPage{
 	},
 	"run": {
 		def: "Loads a model and streams generated text to stdout. Effective settings are printed to stderr " +
-			"unless --quiet. Currently F32 weights execute; quantized weights (e.g. Q4_0) load once the " +
-			"Phase 4 quant kernels are wired into the session.",
+			"unless --quiet.",
 		examples: []string{
 			`faust run ` + exampleModel + ` --prompt "Once upon a time" --max-new 64`,
 			`faust run ` + exampleModel + ` --threads 8 --context 4096 --temp 0 --seed 1`,

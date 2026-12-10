@@ -8,8 +8,8 @@ import (
 // Phase 2 caps. They bound allocations for attacker-controlled vocabularies
 // and file inputs before any slice or map is grown (R3 §8).
 const (
-	maxVocab      = 100_000
-	maxMergePairs = 100_000
+	maxVocab      = 200_000
+	maxMergePairs = 350_000
 	maxInputBytes = 100 << 20 // 100 MiB, same ceiling as the JSON format readers
 )
 
