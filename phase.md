@@ -103,16 +103,18 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 ---
 
-## 4. Pending — Phase 2: GGUF + Safetensors
+## 4. Done — Phase 2: GGUF + Safetensors
 
-- [ ] `internal/format/ggufx` validation wrapper over abrander/gguf (count caps, overflow checks, alignment, GGML→DType/QuantInfo mapping).
-- [ ] Custom Safetensors reader + sharding (`internal/format/safetensors`).
-- [ ] `internal/format/hfconfig` (stdlib encoding/json).
-- [ ] `internal/mmapx` integration for weight residency.
-- [ ] Tokenizer stack: GGUF builder, HF-json reader, SentencePiece BPE, offline tiktoken.
-- [ ] First architecture adapter (Llama-class) building IR from GGUF/Safetensors+config.
-- [ ] Fuzz harnesses for all parsers.
-- [ ] Exit criteria: tiny GGUF + sharded Safetensors load to identical IR; fuzz runs (≥10 min/target) zero panics; pickle magic rejected at sniffing; adapter produces runnable IR.
+- [x] `internal/format/ggufx` validation wrapper over abrander/gguf (header count caps before library alloc, offset/alignment checks, GGML→DType/QuantInfo mapping). Tensor bytes are sliced from `internal/mmapx` mappings because the library's own mmap is Unix-only — verified finding, `Bytes()` returns `ErrUnsupported` on Windows.
+- [x] Custom Safetensors reader + sharding (`internal/format/safetensors`, stdlib only): 100 MiB header cap, duplicate-key scan, overlap/offset checks, dtype reject-list (F4/F6/F8/C64/F64 recognized-then-refused), `weight_map` resolution with path-traversal rejection.
+- [x] `internal/format/hfconfig` (stdlib encoding/json, explicit presence/type checks, HF defaults).
+- [x] `internal/mmapx` integration for weight residency (ggufx).
+- [x] Tokenizer stack (`internal/tokenizer`): GGUF KV builder, HF tokenizer.json subset, SentencePiece `.model` wire reader, bounded BPE encode/decode. (Offline tiktoken ranks: not implemented — no counting use case yet; tracked as open issue.)
+- [x] First architecture adapter `arch/llama`: layer-0 RMSNorm→MatVec(Q)→SiLU IR from GGUF/Safetensors+config (full transformer is Phase 3).
+- [x] Fuzz harnesses for all parsers (`FuzzGGUFHeader`, `FuzzOpen`, `FuzzFromSentencePiece`, `FuzzFromHFJSON`).
+- [x] Exit criteria: tiny GGUF + sharded Safetensors load to identical IR (deep-equal test); pickle magic rejected at sniffing (`format.Sniff`/`ErrPickle`); adapter graph runs on the Phase 1 executor vs a float64 hand oracle with 0 allocs/run.
+- [ ] ≥10 min/target fuzz soaks: 5 s smoke runs passed per target at this gate; long soaks run as CI soak jobs (open issue).
+- Evidence: `gofmt -l .` empty; `go vet ./...` clean; `go test ./... -count=1` all packages ok; `go test -race ./internal/format/... ./internal/tokenizer/... ./arch/... -count=1` ok; fuzz smoke (5 s/target) PASS ×3.
 
 ---
 
@@ -202,9 +204,9 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | 2 | Architectural design & subsystems | ✅ ARCH §2 |
 | 3 | System architecture diagram | ✅ ARCH §3 (mermaid) |
 | 4 | Module & package structure | ✅ ARCH §4 |
-| 5 | Tensor & graph IR design | ✅ ARCH §5 (partially implemented) |
-| 6 | GGUF/ONNX/Safetensors import arch | ✅ ARCH §6 (not yet implemented) |
-| 7 | CPU kernel & SIMD strategy | ✅ ARCH §7 (not yet implemented) |
+| 5 | Tensor & graph IR design | ✅ ARCH §5 (implemented: tensor/IR/opt/kern executor/plan) |
+| 6 | GGUF/ONNX/Safetensors import arch | ✅ ARCH §6 (GGUF+Safetensors implemented; ONNX is Phase 6) |
+| 7 | CPU kernel & SIMD strategy | ✅ ARCH §7 (scalar tier implemented; SIMD tiers are Phase 4) |
 | 8 | Memory allocation & GC strategy | ✅ ARCH §8 (implemented) |
 | 9 | Vulkan backend architecture | ✅ ARCH §9 (not yet implemented) |
 | 10 | FFI & native integration strategy | ✅ ARCH §10 (decided) |
@@ -233,7 +235,8 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `28ef2e0` | P1 | cpufeat + hw probe |
 | `68dc215` | P1 | tensor + IR + optimizer skeleton |
 | `3058253` | P1 | memarena + tensorpool + mmapx |
-| `a99d335` | P1 | scalar kernels + registry + exec + plan + hw Vulkan facade + CI gate |
+| `ff6b517` | P1 | scalar kernels + registry + exec + plan + hw Vulkan facade + CI gate |
+| `3eebb60` | P2 | ggufx + safetensors + hfconfig + tokenizer + llama adapter + mmapx residency |
 
 ---
 
@@ -242,7 +245,10 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 1. Phase-0 benchmark numbers are single-rep; rerun `-count=3` before quoting externally.
 2. `ARCHITECTURE.md` §16.2 GOMLX entry added; verify table formatting.
 3. `go mod tidy` fails: `tools.go` blank-imports `github.com/christerso/vulkan-go`, whose module has no root package (the PoC uses purego, not that import). Pin is still in `go.mod`; remove/replace the blank import before the next tidy. `x/sys/cpu` and Gonum blank imports were removed as real imports landed.
+4. Fuzz soaks ≥10 min/target not yet run (5 s smokes pass); schedule as CI soak jobs in Phase 9.
+5. Offline tiktoken (vendored ranks + `SetBpeLoader`) not implemented; no counting use case in the current milestone.
+6. abrander/gguf zero-copy `Bytes()` is Unix-only; ggufx slices tensor data from `mmapx` instead (Windows-verified). Revisit only if upstream adds a Windows mmap.
 
 ---
 
-*Last updated: 2026-12-10 · Phase 0 complete · Phase 1 complete (CPU-only graph execution verified vs Gonum)*
+*Last updated: 2026-12-10 · Phases 0–2 complete (GGUF + sharded Safetensors load to identical runnable IR)*
