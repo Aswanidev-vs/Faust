@@ -2,9 +2,15 @@
 # Fallback without make: scripts/build.ps1 <target>. SHELL=cmd for native tools.
 SHELL := cmd.exe
 GO    ?= go
-TAGS  ?= 
+TAGS  ?=
+# CLI arguments for `make run`, e.g. `make run ARGS="run tiny.gguf --prompt hi"`.
+ARGS  ?= --help
+BIN   ?= bin
+MODEL ?=
 
-.PHONY: fmt vet test test-race bench-p0 vulkan-p0 build
+.PHONY: all fmt vet test test-race test-simd bench bench-b11 vulkan test-vulkan build build-cli run devices inspect clean
+
+all: fmt test
 
 fmt:
 	$(GO) fmt ./...
@@ -21,11 +27,49 @@ test:
 test-race:
 	set CGO_ENABLED=1 && $(GO) test -race ./...
 
-bench-p0:
-	set CGO_ENABLED=1 && $(GO) test -run=NONE -bench=. -benchmem ./internal/bench/...
+# Differential SIMD tier tests (experimental toolchain gate, kern only).
+test-simd:
+	set GOEXPERIMENT=simd && $(GO) test ./internal/kern/... -count=1
 
-vulkan-p0:
-	set CGO_ENABLED=1 && $(GO) test -tags faust_vulkan -run=Vulkan -v ./internal/vkbackend/... ./poc/vulkan/...
+# Kernel microbenchmarks (scalar vs dot vs parallel vs blocked).
+bench:
+	$(GO) test ./internal/kern -run=NONE -bench=. -benchmem
 
+# B11 end-to-end harness; needs MODEL, e.g. make bench-b11 MODEL=tiny.gguf
+bench-b11:
+	if "$(MODEL)"=="" (echo bench-b11 needs MODEL=path\to\model.gguf & exit /b 2)
+	$(GO) run ./cmd/faust-bench -model "$(MODEL)" -reps 3 -out b11.json
+
+# Vulkan device enumeration (hardware-dependent; needs the faust_vulkan tag).
+vulkan:
+	set CGO_ENABLED=1 && $(GO) run -tags faust_vulkan ./cmd/faust devices
+
+test-vulkan:
+	set CGO_ENABLED=1 && $(GO) test -tags faust_vulkan -run=Vulkan -v ./internal/vkbackend/...
+
+# Build every package (compile check).
 build:
 	set CGO_ENABLED=1 && $(GO) build ./...
+
+# Build the CLI binaries into $(BIN)/.
+build-cli:
+	if not exist $(BIN) mkdir $(BIN)
+	$(GO) build -o $(BIN)/faust.exe ./cmd/faust
+	$(GO) build -o $(BIN)/faust-bench.exe ./cmd/faust-bench
+
+# Run the CLI; override ARGS, e.g. `make run ARGS="version"` or
+# `make run ARGS="run tiny.gguf --prompt hello --max-new 16"`.
+run:
+	$(GO) run ./cmd/faust $(ARGS)
+
+devices:
+	$(GO) run ./cmd/faust devices
+
+# Inspect a model container: make inspect MODEL=tiny.gguf
+inspect:
+	if "$(MODEL)"=="" (echo inspect needs MODEL=path\to\model & exit /b 2)
+	$(GO) run ./cmd/faust inspect "$(MODEL)" --names
+
+clean:
+	if exist $(BIN) rmdir /s /q $(BIN)
+	if exist b11.json del b11.json

@@ -97,6 +97,16 @@ Prerequisites: Go 1.27.x, CGO toolchain (gcc) for dev builds.
 # Build (CPU-only, CGO-free release config)
 go build ./...
 
+# Make targets: build | build-cli | run | devices | inspect | test | test-race
+#               test-simd | bench | bench-b11 | vulkan | test-vulkan | clean
+make build-cli            # bin/faust.exe + bin/faust-bench.exe
+make run ARGS=version     # go run ./cmd/faust <ARGS>
+make run ARGS="run tiny.gguf --prompt hello --max-new 16 --temp 0"
+make devices              # CPU + Vulkan devices
+make inspect MODEL=tiny.gguf
+make bench                # kernel microbenchmarks
+make bench-b11 MODEL=tiny.gguf
+
 # Run tests
 go test ./...
 
