@@ -2,7 +2,9 @@ package kern
 
 import (
 	"math"
+	"runtime"
 	"testing"
+	"time"
 )
 
 func rnd32(n int, seed float32) []float32 {
@@ -163,5 +165,27 @@ func BenchmarkMatMulBlocked(b *testing.B) {
 		if err := MatMulBlocked(dst, a, bb, m, k, n, 32); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// TestMatVecParallelNoGoroutineLeak: the only goroutine spawn in the engine
+// is MatVecParallel's row split, and every worker is joined by the WaitGroup
+// before return. This asserts the process goroutine count settles back.
+func TestMatVecParallelNoGoroutineLeak(t *testing.T) {
+	const rows, cols = 1024, 512
+	w, x := rnd32(rows*cols, 0.1), rnd32(cols, 0.4)
+	dst := make([]float32, rows)
+	base := runtime.NumGoroutine()
+	for i := 0; i < 50; i++ {
+		if err := MatVecParallel(dst, w, x, rows, cols, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > base && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > base {
+		t.Fatalf("goroutines leaked: %d > %d", n, base)
 	}
 }

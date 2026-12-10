@@ -1,3 +1,12 @@
+```
+███████╗ █████╗ ██╗   ██╗ ███████╗ ████████╗
+██╔════╝██╔══██╗██║   ██║ ██╔════╝ ╚══██╔══╝
+█████╗  ███████║██║   ██║ ███████╗    ██║
+██╔══╝  ██╔══██║██║   ██║ ╚════██║    ██║
+██║     ██║  ██║╚██████╔╝ ███████║    ██║
+╚═╝     ╚═╝  ╚═╝ ╚═════╝  ╚══════╝    ╚═╝
+```
+
 # Faust — High-Performance Go Inference Engine
 
 Faust is an independent, Go-primary inference engine targeting Go 1.27.1+. It aims to match or
@@ -34,6 +43,20 @@ sampling reproducible. One `Session` per goroutine: sessions are isolated, the `
 
 ---
 
+## Is it really pure Go? (CGO / FFI status)
+
+The default CPU engine is **pure Go, CGO-free**: `go list` reports zero cgo files in the
+main module and `CGO_ENABLED=0 go build ./...` succeeds on windows/linux/darwin, amd64/arm64.
+The only external deps in the default binary are pure-Go (`cobra`, `pflag`, `mousetrap`,
+`mmap-go`, `x/sys`, `gonum`, `protobuf`, `abrander/gguf`).
+
+- `purego` is used only by the optional Vulkan binding on platforms without CGO, behind
+  `-tags faust_vulkan`; the default build never imports it.
+- `faust_native` (purego/CGO accelerators) is a reserved tag with no implementation yet.
+- `poc/ffi` is a **throwaway benchmark module** (own `go.mod`) that measured CGO vs purego
+  in Phase 0; it never ships.
+- `CGO_ENABLED=1` appears only in CI's `-race` job, because the race detector needs cgo.
+
 ## Why Faust
 
 - **Independent runtime.** Faust is its own tensor engine, graph IR, optimizer, planner, kernel
@@ -49,6 +72,23 @@ sampling reproducible. One `Session` per goroutine: sessions are isolated, the `
   (`internal/bench` + `cmd/faust-bench`). Unknown facts stay `unknown` rather than being guessed.
 
 ---
+
+## Memory, performance & concurrency
+
+- **Memory:** GC stays on; a soft `SetMemoryLimit` (plus `GOGC=200` when a budget is set)
+  bounds the heap. Weights are mmap'd (outside the heap limit, bounded by Faust itself),
+  activations come from a cap-bounded arena and a hard-capped tensor pool, and the KV cache
+  is block-paged with refcounted copy-on-write sharing (`Session.Fork`). Arena over-cap,
+  pool overflow and double-return are errors, never panics or unbounded growth.
+- **Zero-alloc hot paths:** every scalar kernel asserts `AllocsPerRun == 0`, as do the graph
+  executor, the Q8_0 fused kernel and the decode `Run` loop.
+- **Performance:** measured on this host (Ryzen 5 5600H, 1024×1024 MatVec): scalar
+  2.01 ms → SIMD dot 0.71 ms (2.8×) → SIMD+4-worker 0.36 ms (5.6×). No end-to-end claim is
+  made until the B11 harness archives a Faust-vs-llama.cpp run (see `phase.md`).
+- **Goroutines:** the engine has exactly one spawn site (parallel MatVec row split), and
+  every worker is joined before return; a regression test asserts the goroutine count
+  settles. Sessions are not goroutine-safe by design: one `Session` per goroutine, shared
+  read-only `Model`.
 
 ## Project layout
 

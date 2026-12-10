@@ -32,10 +32,28 @@ func main() {
 	}
 }
 
+// logo is the CLI wordmark. It is plain ASCII-art block text (no ANSI color)
+// so it renders identically in every terminal, redirect and CI log.
+const logo = `
+    ███████╗ █████╗ ██╗   ██╗ ███████╗ ████████╗
+    ██╔════╝██╔══██╗██║   ██║ ██╔════╝ ╚══██╔══╝
+    █████╗  ███████║██║   ██║ ███████╗    ██║
+    ██╔══╝  ██╔══██║██║   ██║ ╚════██║    ██║
+    ██║     ██║  ██║╚██████╔╝ ███████║    ██║
+    ╚═╝     ╚═╝  ╚═╝ ╚═════╝  ╚══════╝    ╚═╝
+`
+
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "faust",
-		Short:         "Faust: Go inference engine (models, devices, generation)",
+		Use:   "faust",
+		Short: "Faust: Go inference engine (models, devices, generation)",
+		Long: logo + `
+Faust is a pure-Go inference engine: GGUF/Safetensors/ONNX import, a graph
+IR, scalar+SIMD CPU kernels, and an optional Vulkan backend.
+
+  faust inspect <model>   validate a model container and print its structure
+  faust run <model>       stream generated text
+  faust devices           list CPU and Vulkan devices`,
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
