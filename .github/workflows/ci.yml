@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.os }} / amd64
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+      - name: fmt-check
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"; echo "$unformatted"; exit 1
+          fi
+      - name: vet
+        run: go vet ./...
+      - name: test (CGO on)
+        run: go test ./...
+      - name: test-race
+        run: go test -race ./...
+
+  # TODO (Phase 1+): arm64 matrix (windows-11-arm / ubuntu-24.04-arm) once
+  # internal/cpufeat lands; archsimd arm64 runtime behaviour is unknown (§7.1).
+  # TODO (Phase 1+): GOEXPERIMENT=simd job once internal/kern SIMD tiers land;
+  # simd/archsimd are experimental in go1.27.5 and absent from api/go1.27.txt.
