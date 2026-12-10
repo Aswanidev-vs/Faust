@@ -239,7 +239,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `3058253` | P1 | memarena + tensorpool + mmapx |
 | `ff6b517` | P1 | scalar kernels + registry + exec + plan + hw Vulkan facade + CI gate |
 | `08afbd7` | P2 | ggufx + safetensors + hfconfig + tokenizer + llama adapter + mmapx residency |
-| `PENDING` | P3 | public faust API + session decode + kvcache + attention + sampling + B11 harness |
+| `b440d87` | P3 | public faust API + session decode + kvcache + attention + sampling + B11 harness |
 
 ---
 
