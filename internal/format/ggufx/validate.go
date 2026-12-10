@@ -25,15 +25,16 @@ var (
 // parsing it. All three fields must be positive; zero or negative fields fall
 // back to DefaultLimits (see normalizeLimits).
 type Limits struct {
-	MaxTensors  int
-	MaxMetadata int
-	MaxNameLen  int
+	MaxTensors   int
+	MaxMetadata  int
+	MaxNameLen   int // metadata keys and tensor names
+	MaxStringLen int // string values (chat templates are legitimately ~12 KB)
+	MaxArrayLen  int // entries in one metadata array (128k-token vocabs are normal)
 }
 
-// DefaultLimits is the cap set used for zero-valued Limits fields. It is
 // generous enough for current tiny-to-medium models while still preventing a
 // hostile 64-bit header count from driving an unbounded make().
-var DefaultLimits = Limits{MaxTensors: 100000, MaxMetadata: 100000, MaxNameLen: 1024}
+var DefaultLimits = Limits{MaxTensors: 100000, MaxMetadata: 100000, MaxNameLen: 1024, MaxStringLen: 16 << 20, MaxArrayLen: 1 << 20}
 
 func normalizeLimits(l Limits) Limits {
 	if l.MaxTensors <= 0 {
@@ -44,6 +45,12 @@ func normalizeLimits(l Limits) Limits {
 	}
 	if l.MaxNameLen <= 0 {
 		l.MaxNameLen = DefaultLimits.MaxNameLen
+	}
+	if l.MaxStringLen <= 0 {
+		l.MaxStringLen = DefaultLimits.MaxStringLen
+	}
+	if l.MaxArrayLen <= 0 {
+		l.MaxArrayLen = DefaultLimits.MaxArrayLen
 	}
 	return l
 }
@@ -128,22 +135,24 @@ func validateMeta(m gguf.Metadata, lim Limits) error {
 
 func checkMetaValue(v any, lim Limits) error {
 	if s, ok := v.(string); ok {
-		if len(s) > lim.MaxNameLen {
-			return fmt.Errorf("%w: string value is %d bytes > %d", errLimit, len(s), lim.MaxNameLen)
+		if len(s) > lim.MaxStringLen {
+			return fmt.Errorf("%w: string value is %d bytes > %d", errLimit, len(s), lim.MaxStringLen)
 		}
 		return nil
 	}
 	// Arrays are returned by the library as concrete slices; reflect keeps
-	// this check independent of their element type.
+	// this check independent of their element type. Array length has its own
+	// cap: a 128k-entry vocab is a normal model, not an attack, while a
+	// hostile count is still bounded before it reaches a consumer.
 	rv := reflect.ValueOf(v)
 	if rv.IsValid() && rv.Kind() == reflect.Slice {
-		if rv.Len() > lim.MaxMetadata {
-			return fmt.Errorf("%w: array has %d entries > %d", errLimit, rv.Len(), lim.MaxMetadata)
+		if rv.Len() > lim.MaxArrayLen {
+			return fmt.Errorf("%w: array has %d entries > %d", errLimit, rv.Len(), lim.MaxArrayLen)
 		}
 		if rv.Type().Elem().Kind() == reflect.String {
 			for i := 0; i < rv.Len(); i++ {
-				if s := rv.Index(i).String(); len(s) > lim.MaxNameLen {
-					return fmt.Errorf("%w: array string %d is %d bytes > %d", errLimit, i, len(s), lim.MaxNameLen)
+				if s := rv.Index(i).String(); len(s) > lim.MaxStringLen {
+					return fmt.Errorf("%w: array string %d is %d bytes > %d", errLimit, i, len(s), lim.MaxStringLen)
 				}
 			}
 		}

@@ -354,7 +354,7 @@ func TestValidateMeta(t *testing.T) {
 	}
 	longValue := base()
 	longValue.Set("long.value", string(bytes.Repeat([]byte{'x'}, 1025)))
-	if err := validateMeta(longValue, lim); !errors.Is(err, errLimit) {
+	if err := validateMeta(longValue, Limits{MaxStringLen: 1024, MaxArrayLen: lim.MaxArrayLen, MaxMetadata: lim.MaxMetadata, MaxNameLen: lim.MaxNameLen, MaxTensors: lim.MaxTensors}); !errors.Is(err, errLimit) {
 		t.Fatalf("long value: %v", err)
 	}
 	many := base()

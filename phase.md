@@ -260,7 +260,8 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 2. `ARCHITECTURE.md` §16.2 GOMLX entry added; verify table formatting.
 3. Fuzz soaks ≥10 min/target not yet run (5 s smokes pass); schedule as CI soak jobs in Phase 9.
 4. Offline tiktoken (vendored ranks + `SetBpeLoader`) not implemented; no counting use case in the current milestone.
-5. abrander/gguf zero-copy `Bytes()` is Unix-only; ggufx slices tensor data from `mmapx` instead (Windows-verified). Revisit only if upstream adds a Windows mmap.
+5. LFM3-1.7B-QAD-Q4_0.gguf (arch `lfm3`, Q4_0): inspectable, not runnable (no LFM adapter, no quantized session path). Q4_0 fused kernel + adapter are the next steps.
+6. abrander/gguf zero-copy `Bytes()` is Unix-only; ggufx slices tensor data from `mmapx` instead (Windows-verified). Revisit only if upstream adds a Windows mmap.
 
 ---
 
