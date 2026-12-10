@@ -12,26 +12,26 @@ import (
 // carry their Hugging Face defaults after Load; required fields must be present
 // and positive.
 type Config struct {
-	ModelType         string   `json:"model_type"`
-	HiddenSize        int      `json:"hidden_size"`
-	IntermediateSize  int      `json:"intermediate_size"`
-	NumHiddenLayers   int      `json:"num_hidden_layers"`
-	NumAttentionHeads int      `json:"num_attention_heads"`
-	NumKeyValueHeads  int      `json:"num_key_value_heads"`
+	ModelType         string  `json:"model_type"`
+	HiddenSize        int     `json:"hidden_size"`
+	IntermediateSize  int     `json:"intermediate_size"`
+	NumHiddenLayers   int     `json:"num_hidden_layers"`
+	NumAttentionHeads int     `json:"num_attention_heads"`
+	NumKeyValueHeads  int     `json:"num_key_value_heads"`
 	RMSNormEps        float64 `json:"rms_norm_eps"`
 	RopeTheta         float64 `json:"rope_theta"`
-	VocabSize         int      `json:"vocab_size"`
-	BOS               int      `json:"bos_token_id"`
-	EOS               int      `json:"eos_token_id"`
-	TieWordEmbeddings bool     `json:"tie_word_embeddings"`
+	VocabSize         int     `json:"vocab_size"`
+	BOS               int     `json:"bos_token_id"`
+	EOS               int     `json:"eos_token_id"`
+	TieWordEmbeddings bool    `json:"tie_word_embeddings"`
 	// LFM3-specific (optional).
-	LayerTypes        []string `json:"layer_types"`
-	HeadDim           int      `json:"head_dim"`
-	SlidingWindow     int      `json:"sliding_window"`
-	ConvLCache        int      `json:"conv_L_cache"`
-	ConvBias          bool     `json:"conv_bias"`
-	UseSandwichNorm   *bool    `json:"use_sandwich_norm"`
-	UseAttentionGate  *bool    `json:"use_attention_gate"`
+	LayerTypes       []string `json:"layer_types"`
+	HeadDim          int      `json:"head_dim"`
+	SlidingWindow    int      `json:"sliding_window"`
+	ConvLCache       int      `json:"conv_L_cache"`
+	ConvBias         bool     `json:"conv_bias"`
+	UseSandwichNorm  *bool    `json:"use_sandwich_norm"`
+	UseAttentionGate *bool    `json:"use_attention_gate"`
 }
 
 // Load decodes config JSON, rejecting wrong field types instead of silently

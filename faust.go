@@ -332,7 +332,7 @@ func configFromGGUF(g *ggufx.Model) (*hfconfig.Config, error) {
 	if headDim <= 0 {
 		hc := metaInt(prefix + "attention.head_count")
 		if hc > 0 {
-			headDim = metaInt(prefix + "embedding_length") / hc
+			headDim = metaInt(prefix+"embedding_length") / hc
 		}
 	}
 	convL := metaInt(prefix + "shortconv.l_cache")
