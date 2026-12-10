@@ -33,7 +33,43 @@ jobs:
       - name: test-race
         run: go test -race ./...
 
-  # TODO (Phase 1+): arm64 matrix (windows-11-arm / ubuntu-24.04-arm) once
-  # internal/cpufeat lands; archsimd arm64 runtime behaviour is unknown (§7.1).
-  # TODO (Phase 1+): GOEXPERIMENT=simd job once internal/kern SIMD tiers land;
-  # simd/archsimd are experimental in go1.27.5 and absent from api/go1.27.txt.
+  cross:
+    name: cross-compile / ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: arm64 }
+          - { goos: linux, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+      - name: build (pure Go, CGO off)
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: go build ./...
+
+  simd:
+    name: GOEXPERIMENT=simd / windows / amd64
+    runs-on: windows-latest
+    env:
+      CGO_ENABLED: "1"
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+      - name: kern SIMD differential tests
+        run: go test ./internal/kern/... -count=1
+
+  # TODO (Phase 9 closure): arm64 runtime test matrix (windows-11-arm /
+  # ubuntu-24.04-arm) once archsimd arm64 runtime behaviour is known (§7.1);
+  # cross-compile above covers buildability only.

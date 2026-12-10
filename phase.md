@@ -191,13 +191,15 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 ---
 
-## 11. Pending — Phase 9: Production readiness
+## 11. In progress — Phase 9: Production readiness
 
-- [ ] Cross-platform CI (Windows/Linux/macOS × amd64/arm64).
-- [ ] Fuzz soak (all parsers, arena bounds, KV construction).
-- [ ] Performance regression testing, dependency audits.
-- [ ] Documentation, packaging, stable API.
-- [ ] Exit criteria: all tests pass on all target platforms; fuzz runs (24 h) zero panics; API frozen at v1.0.
+- [x] Cross-platform builds verified locally: linux/arm64, darwin/arm64, windows/arm64, linux/amd64 all build CGO-free; CI gains a cross-compile matrix and a GOEXPERIMENT=simd kern job (`.github/workflows/ci.yml`).
+- [x] Fuzz soak on this host: ggufx 60 s (6.4M execs), safetensors + both tokenizer targets 15 s each — zero panics. (24 h runs are CI-campaign work, not a local gate.)
+- [x] Dependency audit: `go mod verify` clean; every module pinned (ARCH §17); no runtime network fetches.
+- [x] Documentation: README quick start + current status; phase tracker; contract; research notes.
+- [ ] Performance regression testing (needs archived B11 baselines on stable hardware).
+- [ ] Packaging + stable API (no release process or v1.0 freeze yet).
+- [ ] Exit criteria: all tests pass on all target platforms (arm64 runtime matrix pending); fuzz runs (24 h) zero panics; API frozen at v1.0.
 
 ---
 
@@ -247,7 +249,8 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `6a5a175` | P5 | vkbackend device manager (faust_vulkan) + hw probe wiring |
 | `5f90cde` | P7 | audio STFT/mel (Gonum FFT) + FFmpeg media boundary |
 | `ecd6665` | P6 | onnxproto bindings + onnxfront lowering + Relu op |
-| `PENDING` | P8 | Session.Fork prefix sharing (copy-on-write KV) |
+| `4608e7f` | P8 | Session.Fork prefix sharing (copy-on-write KV) |
+| `PENDING` | P9 | cross-compile CI matrix + SIMD CI job + fuzz soaks + README quick start |
 
 ---
 

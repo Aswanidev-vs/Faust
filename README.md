@@ -9,8 +9,28 @@ runtime, tensor engine, memory manager, kernel system, and hardware abstraction 
 - **Supported model ecosystems:** GGUF, ONNX, Safetensors (+ Hugging Face `config.json`).
 - **Target platforms:** Windows, Linux, macOS · AMD64, ARM64 (WASM builds possible).
 
-> Status: **Phase 0 complete, Phase 1 ~75% complete.** See [`phase.md`](phase.md) for the full
-> phase tracker and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the engineering blueprint.
+> Status: **Phases 0–3 complete** (CPU decode on GGUF/Safetensors, public API, KV cache, sampling);
+> Phases 4–8 partially landed (SIMD/quant kernels, Vulkan device manager, ONNX frontend, audio +
+> media, prefix-sharing forks); Phase 9 in progress. See [`phase.md`](phase.md) for the tracker and
+> [`ARCHITECTURE.md`](ARCHITECTURE.md) for the blueprint.
+
+## Quick start
+
+```go
+eng, err := faust.Open(faust.WithMemoryBudget(1 << 30))
+m, err := eng.LoadModel(ctx, "tiny.gguf")
+s, err := m.NewSession(faust.WithContextLength(2048),
+    faust.WithSampling(faust.Sampling{Temperature: 0.8, TopK: 40, TopP: 0.95, Seed: 1}))
+err = s.Generate(ctx, "Once upon a time", func(tok faust.Token) error {
+    fmt.Print(tok.Text)
+    return nil
+})
+```
+
+Weights currently decode to F32 at load (quantized residency lands with the Phase 4 kernels).
+`Sampling{Temperature: 0}` is greedy and fully deterministic; a non-zero `Seed` makes stochastic
+sampling reproducible. One `Session` per goroutine: sessions are isolated, the `Model` is shared.
+`Session.Fork` shares the KV prefix copy-on-write for branching continuations.
 
 ---
 
@@ -87,8 +107,15 @@ GOEXPERIMENT=simd go test ./internal/kern/...
 go run ./cmd/faust version
 go run ./cmd/faust devices
 
-# Benchmarks
-go test ./poc/misc/ -bench=. -benchmem -count=3
+# Benchmarks: kernel microbenchmarks + B11 end-to-end harness
+go test ./internal/kern -bench=. -benchmem
+go run ./cmd/faust-bench -model tiny.gguf -reps 3 -out b11.json
+
+# Experimental SIMD tier differential tests
+GOEXPERIMENT=simd go test ./internal/kern/...
+
+# Vulkan device enumeration (hardware-dependent)
+go run -tags faust_vulkan ./cmd/faust devices
 ```
 
 Build tags: `faust_vulkan` (Vulkan backend), `faust_native` (purego/CGO accelerators),
@@ -129,7 +156,7 @@ compile and run CPU-only.
 
 ## Contributing / status
 
-Faust is early-stage (Phase 1 in progress). Contributions welcome, but please read
+Faust is mid-stage (Phases 0–3 complete, later phases partial). Contributions welcome, but please read
 `docs/contract.md` (coding rules, import boundaries, build tags) and `ARCHITECTURE.md` §4
 (package ownership) before touching code. Every kernel must ship a scalar oracle + fuzz/race/bench.
 No pickle loading in-process, ever.
