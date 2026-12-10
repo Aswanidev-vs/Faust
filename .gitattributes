@@ -1,0 +1,5 @@
+# Normalize all text to LF in the repository so a Windows checkout
+# (core.autocrlf=true) cannot commit CRLF and fail Linux gofmt-check.
+* text=auto eol=lf
+*.dll binary
+*.spv binary

@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.5"
       - name: fmt-check
         shell: bash
         run: |
@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.5"
       - name: build (pure Go, CGO off)
         env:
           CGO_ENABLED: "0"
@@ -66,7 +66,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.5"
       - name: kern SIMD differential tests
         run: go test ./internal/kern/... -count=1
 
