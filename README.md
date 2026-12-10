@@ -1,15 +1,16 @@
-<!-- ```
+```
 ███████╗ █████╗ ██╗   ██╗ ███████╗ ████████╗
 ██╔════╝██╔══██╗██║   ██║ ██╔════╝ ╚══██╔══╝
 █████╗  ███████║██║   ██║ ███████╗    ██║
 ██╔══╝  ██╔══██║██║   ██║ ╚════██║    ██║
 ██║     ██║  ██║╚██████╔╝ ███████║    ██║
 ╚═╝     ╚═╝  ╚═╝ ╚═════╝  ╚══════╝    ╚═╝
-``` -->
+```
 
 # Faust — High-Performance Go Inference Engine
 
-Faust is an independent, Go-primary inference engine targeting Go 1.27.1+. its selected GGUF LLM workloads while providing a modular, extensible architecture
+Faust is an independent, Go-primary inference engine targeting Go 1.27.1+. It aims to match or
+surpass llama.cpp on selected GGUF LLM workloads while providing a modular, extensible architecture
 — not a wrapper around any existing runtime. The objective is to build an independent execution
 runtime, tensor engine, memory manager, kernel system, and hardware abstraction layer.
 
