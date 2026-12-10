@@ -73,7 +73,21 @@ The only external deps in the default binary are pure-Go (`cobra`, `pflag`, `mou
 
 ---
 
-## Memory, performance & concurrency
+## Prompting
+
+Faust runs the model on raw text. For chat models such as LFM3, wrap your input in the
+model's chat template (see the tokenizer's `tokenizer.chat_template`) before passing it
+to `--prompt` or `Session.Generate`. A minimal LFM3 user turn looks like:
+
+```text
+<|startoftext|>user
+Hello
+<|assistant<|channel|>think
+```
+
+Use `--think=false` to disable reasoning (emits an empty thinking block) and `--verbose`
+to print diagnostics. Sampling flags (`--temp`, `--top-k`, `--top-p`, `--seed`) control
+generation as usual.
 
 - **Memory:** GC stays on; a soft `SetMemoryLimit` (plus `GOGC=200` when a budget is set)
   bounds the heap. Weights are mmap'd (outside the heap limit, bounded by Faust itself),
