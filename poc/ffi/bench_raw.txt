@@ -1,0 +1,20 @@
+goos: windows
+goarch: amd64
+pkg: faustpoc/ffi
+cpu: AMD Ryzen 5 5600H with Radeon Graphics         
+BenchmarkB1EmptyGo-12               	1000000000	         0.2615 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB1EmptyGo-12               	1000000000	         0.2595 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB1EmptyGo-12               	1000000000	         0.2587 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB1EmptyPurego-12           	 9425217	       128.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB1EmptyPurego-12           	 9480484	       128.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB1EmptyPurego-12           	 9549342	       125.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB1EmptyCGO-12              	41907634	        28.86 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB1EmptyCGO-12              	40881262	        28.91 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB1EmptyCGO-12              	42681386	        28.48 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB2Callback100xPurego-12    	  123926	      9775 ns/op	     112 B/op	       5 allocs/op
+BenchmarkB2Callback100xPurego-12    	  120530	      9756 ns/op	     112 B/op	       5 allocs/op
+BenchmarkB2Callback100xPurego-12    	  122641	      9781 ns/op	     112 B/op	       5 allocs/op
+BenchmarkB2Callback100xCGO-12       	  125641	      9331 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB2Callback100xCGO-12       	  129651	      9444 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB2Callback100xCGO-12       	  126858	      9639 ns/op	       0 B/op	       0 allocs/op
+BenchmarkB2NewCallbackCost-12       	

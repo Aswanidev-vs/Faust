@@ -1,9 +1,15 @@
-// kernel.c — tiny C kernel for Phase 0 FFI benchmarks B1-B3.
-// Build (MSYS2 gcc, Windows): gcc -shared -O3 -o kernel.dll kernel.c
-// Exports used by both the CGO path (via #cgo LDFLAGS -L. -lkernel) and
-// the purego path (LoadLibrary + RegisterLibFunc).
+// kernel.c - tiny C kernel for Phase 0 FFI benchmarks B1-B3.
+//
+// Build (MSYS2 gcc, Windows), from poc/ffi:
+//   gcc -shared -O3 -o kernel.dll kernel.c -Wl,--out-implib,libkernel.dll.a
+//   gcc -O3 -c kernel.c -o kernel.o
+//
+// kernel.dll is loaded at run time by the purego path (LoadLibrary +
+// RegisterLibFunc). kernel.o is linked into the CGO path so the same C body
+// is exercised both ways without needing kernel.dll next to the test binary.
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
 #if defined(_WIN32)
 #define EXPORT __declspec(dllexport)
@@ -11,23 +17,22 @@
 #define EXPORT __attribute__((visibility("default")))
 #endif
 
-// Empty no-op used for B1 overhead measurement (same signature via both FFI paths).
-EXPORT void noop(void) {}
+// B1: empty no-op, the pure call/transition cost.
+EXPORT void empty_call(void) {}
 
-// Callback invoker for B2: calls fn(n_calls) exactly `times` times in C,
-// accumulating the int64 results. Lets us measure Go-callback round-trip
-// cost with one Go->C transition per benchmark op instead of per callback.
+// B2: callback invoker. Calls fn(arg) `times` times in C and accumulates the
+// int64 results, so one Go->C transition measures `times` C->Go callbacks.
 typedef int64_t (*cb_fn)(int64_t);
-EXPORT int64_t call_cb(cb_fn fn, int64_t n_calls, int64_t times) {
+
+EXPORT int64_t call_cb(cb_fn fn, int64_t arg, int64_t times) {
     int64_t acc = 0;
     for (int64_t i = 0; i < times; i++) {
-        acc += fn(n_calls);
+        acc += fn(arg);
     }
     return acc;
 }
 
-// Scalar int8 dot product (plain C, -O3 may auto-vectorize; that is fine —
-// it is the same kernel body exercised via CGO and via purego).
+// B3 helper: plain int8 dot product.
 EXPORT int32_t dot_i8(const int8_t *a, const int8_t *b, int64_t n) {
     int32_t acc = 0;
     for (int64_t i = 0; i < n; i++) {
@@ -36,49 +41,35 @@ EXPORT int32_t dot_i8(const int8_t *a, const int8_t *b, int64_t n) {
     return acc;
 }
 
-// Q8_0 dot: block of 32 int8 with a float32 scale (the ggml block_q8_0
-// layout: 2-byte scale + 32 int8 weights). n is in blocks.
-// Returns float32 dot(x_block, y_block) accumulated in float32, mirroring
-// ggml's ggml_vec_dot_q8_0_f32 shape. Straightforward scalar loop; the
-// point of B3 is the FFI transition cost, not C-level SIMD tuning.
+// Simplified half -> float32 (normals only; subnormals/inf/nan map to 0).
+// Kept identical to the Go scalar reference in bench_test.go so the three
+// B3 paths (scalar, purego-C, CGO-C) can be compared bit-for-bit.
+static float half_to_float(uint16_t h) {
+    uint32_t sign = (uint32_t)(h >> 15) << 31;
+    int exp = (int)((h >> 10) & 0x1f);
+    uint32_t mant = h & 0x3ff;
+    if (exp == 0 || exp == 31) {
+        return 0.0f;
+    }
+    uint32_t bits = sign | ((uint32_t)(exp + 112) << 23) | (mant << 13);
+    float f;
+    memcpy(&f, &bits, 4);
+    return f;
+}
+
+// B3: Q8_0 dot product. Block layout (34 bytes): uint16 half scale + 32 int8
+// weights - the ggml block_q8_0 shape. `nblocks` counts blocks, so the
+// element count is nblocks*32. Scalar body on purpose: B3 measures the FFI
+// transition, not C-level SIMD tuning.
 EXPORT float dot_q8_0(const void *x, const void *y, int64_t nblocks) {
     const uint8_t *xb = (const uint8_t *)x;
     const uint8_t *yb = (const uint8_t *)y;
     float acc = 0.0f;
     for (int64_t blk = 0; blk < nblocks; blk++) {
-        // ggml block_q8_0: float d (2 bytes in file, ggml_half) + int8 qs[32].
-        // We use a simplified layout here: uint16 scale bits = float16 d,
-        // matching ggml's on-disk 34-byte block. Convert via a small table-free
-        // half->float routine to keep the kernel self-contained.
         const uint8_t *xp = xb + blk * 34;
         const uint8_t *yp = yb + blk * 34;
-        uint16_t xh = (uint16_t)xp[0] | ((uint16_t)xp[1] << 8);
-        uint16_t yh = (uint16_t)yp[0] | ((uint16_t)yp[1] << 8);
-        // half -> float
-        uint32_t sign = (uint32_t)(xh >> 15) << 31;
-        int exp = (int)((xh >> 10) & 0x1f);
-        uint32_t mant = xh & 0x3ff;
-        float xd;
-        if (exp == 0) {
-            xd = 0.0f;
-        } else if (exp == 31) {
-            xd = 0.0f;
-        } else {
-            uint32_t bits = sign | ((uint32_t)(exp + 112) << 23) | (mant << 13);
-            __builtin_memcpy(&xd, &bits, 4);
-        }
-        sign = (uint32_t)(yh >> 15) << 31;
-        exp = (int)((yh >> 10) & 0x1f);
-        mant = yh & 0x3ff;
-        float yd;
-        if (exp == 0) {
-            yd = 0.0f;
-        } else if (exp == 31) {
-            yd = 0.0f;
-        } else {
-            uint32_t bits = sign | ((uint32_t)(exp + 112) << 23) | (mant << 13);
-            __builtin_memcpy(&yd, &bits, 4);
-        }
+        float xd = half_to_float((uint16_t)xp[0] | ((uint16_t)xp[1] << 8));
+        float yd = half_to_float((uint16_t)yp[0] | ((uint16_t)yp[1] << 8));
         const int8_t *xq = (const int8_t *)(xp + 2);
         const int8_t *yq = (const int8_t *)(yp + 2);
         int32_t s = 0;

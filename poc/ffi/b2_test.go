@@ -1,0 +1,77 @@
+//go:build windows
+
+// b2_test.go - B2: Go callback invoked from C.
+//
+// call_cb(fn, arg, times) calls fn(arg) `times` times inside C and sums the
+// results, so one Go->C transition carries 100 C->Go callbacks. The callback
+// pointer is created once per benchmark, never per iteration: purego's
+// callback registry holds maxCB=2000 entries and every NewCallback call
+// (even for the same Go function) consumes a new slot.
+package ffi
+
+import (
+	"sync/atomic"
+	"testing"
+)
+
+// callbackCalls counts callback invocations so the benchmark can assert the C
+// side really called back 100 times per op (guards against a dead-code or
+// mis-bound call silently benchmarking nothing).
+var callbackCalls atomic.Int64
+
+const (
+	b2CallbackTimes = 100 // callbacks per benchmark iteration
+	b2Arg           = 7
+)
+
+func b2Callback(arg int64) int64 { // package-level: stable func value
+	callbackCalls.Add(1)
+	return arg + 1
+}
+
+// b2sum is the expected call_cb result: times * (arg + 1).
+const b2sum = int64(b2CallbackTimes) * (b2Arg + 1)
+
+func BenchmarkB2Callback100xPurego(b *testing.B) {
+	MustLoadKernel()
+	cb := NewCallback(b2Callback)
+	callbackCalls.Store(0)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if got := pureCallCB(cb, b2Arg, b2CallbackTimes); got != b2sum {
+			b.Fatalf("call_cb = %d, want %d", got, b2sum)
+		}
+	}
+	b.StopTimer()
+	if want := int64(b.N) * b2CallbackTimes; callbackCalls.Load() != want {
+		b.Fatalf("callback ran %d times, want %d", callbackCalls.Load(), want)
+	}
+}
+
+func BenchmarkB2Callback100xCGO(b *testing.B) {
+	if !HasCGO {
+		b.Skip("CGO_ENABLED=0: cgo path not compiled in")
+	}
+	cb := NewCallback(b2Callback)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if got := CGOCallCB(cb, b2Arg, b2CallbackTimes); got != b2sum {
+			b.Fatalf("call_cb = %d, want %d", got, b2sum)
+		}
+	}
+}
+
+// BenchmarkB2NewCallbackCost measures one NewCallback call. It runs only
+// 100 iterations (b.N is pinned below), so together with the two callback
+// benchmarks above it consumes at most ~200 of the 2000 callback slots.
+func BenchmarkB2NewCallbackCost(b *testing.B) {
+	b.N = 100
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if cb := NewCallback(b2Callback); cb == 0 {
+			b.Fatal("NewCallback returned 0")
+		}
+	}
+}
