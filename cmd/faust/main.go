@@ -26,7 +26,7 @@ import (
 )
 
 // version is overridden at build time via -ldflags "-X main.version=...".
-var version = "v0.1.0"
+var version = "v0.2.0"
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
@@ -271,11 +271,11 @@ func newRunCmd() *cobra.Command {
 			}
 
 			genPrompt := prompt
-if verbose {
-	fmt.Fprintf(cmd.ErrOrStderr(), "faust: think=%v verbose=%v prompt=%q\n", think, verbose, prompt)
-}
+			if verbose {
+				fmt.Fprintf(cmd.ErrOrStderr(), "faust: think=%v verbose=%v prompt=%q\n", think, verbose, prompt)
+			}
 
-inTokens, err := s.CountTokens(genPrompt)
+			inTokens, err := s.CountTokens(genPrompt)
 			if err != nil {
 				return err
 			}
