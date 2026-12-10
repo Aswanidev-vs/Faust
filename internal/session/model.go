@@ -40,7 +40,7 @@ var (
 )
 
 type layerWeights struct {
-	layerType string
+	layerType        string
 	norm, q, k, v, o []float32
 	ffnNorm          []float32
 	gate, up, down   []float32
