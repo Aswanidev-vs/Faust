@@ -236,7 +236,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `68dc215` | P1 | tensor + IR + optimizer skeleton |
 | `3058253` | P1 | memarena + tensorpool + mmapx |
 | `ff6b517` | P1 | scalar kernels + registry + exec + plan + hw Vulkan facade + CI gate |
-| `3eebb60` | P2 | ggufx + safetensors + hfconfig + tokenizer + llama adapter + mmapx residency |
+| `08afbd7` | P2 | ggufx + safetensors + hfconfig + tokenizer + llama adapter + mmapx residency |
 
 ---
 
