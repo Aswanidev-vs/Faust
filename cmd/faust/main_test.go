@@ -60,16 +60,24 @@ func tinyGGUF(t *testing.T) string {
 	return path
 }
 
-// exec runs the root command with args and returns stdout.
-func exec(t *testing.T, args ...string) (string, error) {
+// execFull runs the root command with args and returns stdout and stderr
+// separately: generated text must stay distinguishable from diagnostics.
+func execFull(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	var out bytes.Buffer
+	var out, errBuf bytes.Buffer
 	root := newRootCmd()
 	root.SetOut(&out)
-	root.SetErr(&out)
+	root.SetErr(&errBuf)
 	root.SetArgs(args)
-	err := root.Execute()
-	return out.String(), err
+	err = root.Execute()
+	return out.String(), errBuf.String(), err
+}
+
+// exec runs the root command and returns stdout only.
+func exec(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	out, _, err := execFull(t, args...)
+	return out, err
 }
 
 func TestVersion(t *testing.T) {
@@ -171,5 +179,48 @@ func TestRunTuningFlags(t *testing.T) {
 	}
 	if tuned != base {
 		t.Fatalf("tuned run %q != default %q", tuned, base)
+	}
+}
+
+// TestRunShowsEffectiveSettings: a flagless run must say which configuration
+// applied (defaults included), and --quiet must silence it while stdout keeps
+// the generated text.
+func TestRunShowsEffectiveSettings(t *testing.T) {
+	path := tinyGGUF(t)
+	stdout, stderr, err := execFull(t, "run", path, "--prompt", "ab", "--max-new", "1", "--temp", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"context=512", "threads=1", "kv-block-tokens=16", "memory-budget=unset", "gc-percent=default",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("settings line missing %q:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stdout, "context=") {
+		t.Fatalf("settings leaked into stdout: %q", stdout)
+	}
+
+	quietOut, quietErr, err := execFull(t, "run", path, "--prompt", "ab", "--max-new", "1", "--temp", "0", "--quiet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quietErr != "" {
+		t.Fatalf("--quiet stderr = %q, want empty", quietErr)
+	}
+	if quietOut != stdout {
+		t.Fatalf("--quiet changed generated text: %q vs %q", quietOut, stdout)
+	}
+
+	_, tunedErr, err := execFull(t, "run", path, "--prompt", "ab", "--max-new", "1", "--temp", "0",
+		"--threads", "2", "--block-tokens", "4", "--memory-budget", "1048576", "--gc-percent", "150")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"threads=2", "kv-block-tokens=4", "memory-budget=1048576 bytes", "gc-percent=150"} {
+		if !strings.Contains(tunedErr, want) {
+			t.Fatalf("tuned settings missing %q:\n%s", want, tunedErr)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 
 	"faust"
 	"faust/internal/format"
@@ -198,6 +199,7 @@ func newRunCmd() *cobra.Command {
 	var threads, blockTokens int
 	var memoryBudget int64
 	var gcPercent int
+	var quiet bool
 	var sampling faust.Sampling
 	cmd := &cobra.Command{
 		Use:   "run <model>",
@@ -238,6 +240,32 @@ func newRunCmd() *cobra.Command {
 			}
 			defer s.Close()
 
+			if !quiet {
+				// Effective settings, defaults included, on stderr so stdout
+				// stays pure generated text. A silent run would leave users
+				// guessing which context/thread/memory policy applied.
+				effThreads := threads
+				if effThreads <= 0 {
+					effThreads = 1
+				}
+				effBlock := blockTokens
+				if effBlock <= 0 {
+					effBlock = 16 // kvcache.DefaultBlockTokens
+				}
+				budget := "unset"
+				if memoryBudget > 0 {
+					budget = strconv.FormatInt(memoryBudget, 10) + " bytes"
+				}
+				gc := "default"
+				if gcPercent > 0 {
+					gc = strconv.Itoa(gcPercent)
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(),
+					"faust: context=%d threads=%d kv-block-tokens=%d temp=%.2f top-k=%d top-p=%.2f seed=%d memory-budget=%s gc-percent=%s\n"+
+						"      (defaults shown; override with flags, see `faust run --help`, or --quiet to silence)\n",
+					ctxLen, effThreads, effBlock, sampling.Temperature, sampling.TopK, sampling.TopP, sampling.Seed, budget, gc)
+			}
+
 			// The public Generate is open-ended; the CLI's token budget is
 			// enforced by a sentinel the callback returns at the limit.
 			limit := errors.New("token limit reached")
@@ -270,5 +298,6 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().IntVar(&blockTokens, "block-tokens", 0, "KV cache block size in tokens (0 = default 16)")
 	cmd.Flags().Int64Var(&memoryBudget, "memory-budget", 0, "soft Go heap limit in bytes (0 = leave unset)")
 	cmd.Flags().IntVar(&gcPercent, "gc-percent", 0, "heap growth target override (0 = default policy)")
+	cmd.Flags().BoolVar(&quiet, "quiet", false, "suppress the effective-settings line on stderr")
 	return cmd
 }
