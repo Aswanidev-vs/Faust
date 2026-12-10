@@ -59,7 +59,7 @@ IR, scalar+SIMD CPU kernels, and an optional Vulkan backend.
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newVersionCmd(), newDevicesCmd(), newInspectCmd(), newRunCmd(), newTuneCmd())
+	root.AddCommand(newVersionCmd(), newDevicesCmd(), newInspectCmd(), newRunCmd(), newTuneCmd(), newManCmd())
 	return root
 }
 
@@ -110,7 +110,7 @@ func newDevicesCmd() *cobra.Command {
 				}
 			}
 			if len(devices) == 1 {
-				fmt.Fprintln(out, "Vulkan: unavailable (build with -tags faust_vulkan)")
+				fmt.Fprintln(out, "Vulkan: unavailable (build with -tags faust_vulkan, or `make vulkan`)")
 			}
 			return nil
 		},

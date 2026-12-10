@@ -266,3 +266,37 @@ func TestTune(t *testing.T) {
 		t.Fatal("accepted zero block tokens")
 	}
 }
+
+// TestMan: the manual is data-driven and cannot drift from the CLI: every
+// listed command must resolve, and pages must carry usage, flags and examples.
+func TestMan(t *testing.T) {
+	index, err := exec(t, "man")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"FAUST(1)", "run", "tune", "inspect", "devices"} {
+		if !strings.Contains(index, want) {
+			t.Fatalf("man index missing %q:\n%s", want, index)
+		}
+	}
+	page, err := exec(t, "man", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"FAUST-RUN(1)", "DEFINITION", "USAGE", "faust run <model> [flags]",
+		"FLAGS", "--max-new", "EXAMPLES", "LFM3-1.7B-QAD-Q4_0.gguf",
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("man run missing %q:\n%s", want, page)
+		}
+	}
+	for _, name := range []string{"version", "devices", "inspect", "tune", "man"} {
+		if _, err := exec(t, "man", name); err != nil {
+			t.Fatalf("man %s: %v", name, err)
+		}
+	}
+	if _, err := exec(t, "man", "nope"); err == nil {
+		t.Fatal("man accepted an unknown command")
+	}
+}
