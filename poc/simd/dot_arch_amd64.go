@@ -1,4 +1,4 @@
-//go:build amd64
+//go:build goexperiment.simd && amd64
 
 package main
 

@@ -1,3 +1,5 @@
+//go:build goexperiment.simd
+
 // Faust Phase-0 SIMD PoC.
 //
 // Requires GOEXPERIMENT=simd (Go 1.27+). Uses only the portable simd package

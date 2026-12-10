@@ -83,21 +83,23 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 - mmapx: edsrzf/mmap-go wrapper with size guard, Linux madvise, Close ownership, AddCleanup safety net.
 - All tests pass (-race clean).
 
-### 2.4 Scalar kernels ⏳ — `internal/kern/` NOT YET CREATED
-- P1-KERN agent was cancelled twice; no files landed.
-- Required: MatVec, MatMul, Add, Mul, RMSNorm, LayerNorm, Softmax, RoPE, SiLU, GELU (all []float32, no allocs, shape-checked errors).
-- Registry (OpID → KernelFunc) + Exec (graph interpreter).
-- Every kernel must have scalar oracle test + AllocsPerRun==0 assertions.
-- Status: **pending** (next priority).
+### 2.4 Scalar kernels ✅ — `internal/kern/`
+- 10 scalar kernels (MatVec, MatMul, Add, Mul, RMSNorm, LayerNorm, Softmax, RoPE, SiLU, GELU) over `[]float32`; exact GELU via `math.Erf`; length/shape errors wrap `ErrShape`, no happy-path allocs or panics.
+- `types.go` (`Attrs`, `KernelFunc`), `registry.go` (10 default ops registered at init), `exec.go` (IR interpreter: shape propagation, precomputed attrs, fixed arg scratch).
+- `internal/plan/`: CPU placements + liveness-based scratch offsets with overflow guards (Phase 2 dependency).
+- `internal/hw/vulkan.go`: binding-free Vulkan probe facade (`RegisterVulkanProbe`/`VulkanDevices`), defensive copies, race-clean; no Vulkan imports.
+- Tests: independent float64 oracle per kernel + `AllocsPerRun==0` per kernel; executor error paths + 0-alloc `Run`; Gonum-oracle graph demos (MatMul→Softmax, MatVec→SiLU→GELU); planner liveness/overflow; hw probe concurrency.
+- `poc/simd` files now carry `//go:build goexperiment.simd`, matching their documented gate; default `go vet ./...`/`go test ./...` are green.
 
 ---
 
-## 3. Pending — Phase 1 completion
+## 3. Done — Phase 1 completion
 
-- [ ] 2.4 internal/kern scalar kernels + registry + Exec.
-- [ ] Plan package (internal/plan) — placement/buffer planning (Phase 2 dependency).
-- [ ] hw Vulkan probe facade (internal/hw device enumeration shared by CPU/Vulkan).
-- [ ] Exit criteria (ARCH §19 Phase 1): every §7-priority op has scalar kernel + oracle test; 0 allocs/run after warm-up; arena cap-exceed/double-Put error under test; CPU-only graph execution demo (hand IR → correct output vs Gonum oracle).
+- [x] 2.4 internal/kern scalar kernels + registry + Exec.
+- [x] Plan package (internal/plan) — placement/buffer planning (Phase 2 dependency).
+- [x] hw Vulkan probe facade (internal/hw device enumeration shared by CPU/Vulkan).
+- [x] Exit criteria (ARCH §19 Phase 1): all 10 §7-priority ops have scalar kernels + oracle tests; 0 allocs/run after warm-up; arena cap-exceed/double-Put error under test (P1.3); CPU-only graph execution demo matches Gonum oracle.
+- Evidence: `gofmt -l .` empty; `go vet ./...` clean; `go test ./... -count=1` all packages ok; `go test -race ./internal/... -count=1` all ok; `GOEXPERIMENT=simd go test ./poc/simd/...` ok.
 
 ---
 
@@ -231,19 +233,16 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `28ef2e0` | P1 | cpufeat + hw probe |
 | `68dc215` | P1 | tensor + IR + optimizer skeleton |
 | `3058253` | P1 | memarena + tensorpool + mmapx |
+| `a99d335` | P1 | scalar kernels + registry + exec + plan + hw Vulkan facade + CI gate |
 
 ---
 
 ## 14. Open issues / known gaps
 
-1. `internal/kern/` (P1.4) never landed — two savant agents cancelled. **Highest priority.**
-2. `poc/ffi/b2_test.go` has a dirty modification (salvaged agent) — review before next commit.
-3. `internal/plan/` not started (needed for Phase 2).
-4. Phase-0 benchmark numbers are single-rep; rerun `-count=3` before quoting externally.
-5. `poc/vulkan/christerso/poc/vulkan/{bbredesen,christerso}/go.mod` deletions in working tree — leftover from nested-agent mistake; clean up.
-6. `ARCHITECTURE.md` §16.2 GOMLX entry added; verify table formatting.
-7. `docs/contract.md` `tools.go` blank-imports `golang.org/x/sys/cpu` — remove as real imports land.
+1. Phase-0 benchmark numbers are single-rep; rerun `-count=3` before quoting externally.
+2. `ARCHITECTURE.md` §16.2 GOMLX entry added; verify table formatting.
+3. `go mod tidy` fails: `tools.go` blank-imports `github.com/christerso/vulkan-go`, whose module has no root package (the PoC uses purego, not that import). Pin is still in `go.mod`; remove/replace the blank import before the next tidy. `x/sys/cpu` and Gonum blank imports were removed as real imports landed.
 
 ---
 
-*Last updated: 2026-12-10 · Phase 0 complete · Phase 1 ~75% complete (kern pending)*
+*Last updated: 2026-12-10 · Phase 0 complete · Phase 1 complete (CPU-only graph execution verified vs Gonum)*

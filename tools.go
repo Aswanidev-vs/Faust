@@ -12,7 +12,5 @@ import (
 	_ "github.com/christerso/vulkan-go"
 	_ "github.com/ebitengine/purego"
 	_ "github.com/edsrzf/mmap-go"
-	_ "golang.org/x/sys/cpu"
-	_ "gonum.org/v1/gonum/mat"
 	_ "google.golang.org/protobuf/proto"
 )
