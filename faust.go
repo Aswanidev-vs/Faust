@@ -326,7 +326,7 @@ func configFromGGUF(g *ggufx.Model) (*hfconfig.Config, error) {
 		}
 	}
 	if kvHeads <= 0 {
-		kvHeads = metaInt(prefix + "attention.head_count")
+		kvHeads = 4
 	}
 	headDim := metaInt(prefix + "attention.key_length")
 	if headDim <= 0 {

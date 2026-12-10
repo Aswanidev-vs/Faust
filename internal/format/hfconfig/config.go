@@ -78,6 +78,17 @@ func Load(data []byte) (*Config, error) {
 		{"bos_token_id", &c.BOS},
 		{"eos_token_id", &c.EOS},
 		{"tie_word_embeddings", &c.TieWordEmbeddings},
+		{"layer_types", &c.LayerTypes},
+		{"head_dim", &c.HeadDim},
+		{"head_size", &c.HeadDim},
+		{"attention_head_dim", &c.HeadDim},
+		{"sliding_window", &c.SlidingWindow},
+		{"sliding_window_size", &c.SlidingWindow},
+		{"conv_l_cache", &c.ConvLCache},
+		{"conv_L_cache", &c.ConvLCache},
+		{"conv_bias", &c.ConvBias},
+		{"use_sandwich_norm", &c.UseSandwichNorm},
+		{"use_attention_gate", &c.UseAttentionGate},
 	}
 	for _, f := range fields {
 		if err := decode(f.key, f.dst); err != nil {
