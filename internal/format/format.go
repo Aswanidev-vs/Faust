@@ -56,8 +56,10 @@ func Sniff(data []byte) Kind {
 	}
 	const maxHeader = 100 << 20 // same cap as the Safetensors reader
 	if len(data) >= 9 {
+		// Only the prefix is checked: callers sniff a bounded head of the
+		// file, and the reader validates 8+n against the real length.
 		n := binary.LittleEndian.Uint64(data[:8])
-		if n > 0 && n <= maxHeader && len(data) >= 8+int(n) && data[8] == '{' {
+		if n > 0 && n <= maxHeader && data[8] == '{' {
 			return Safetensors
 		}
 	}

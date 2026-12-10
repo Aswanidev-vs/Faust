@@ -25,7 +25,15 @@ type W struct {
 func GGUF(path, arch string, ws []W) error {
 	md := gguf.Metadata{}
 	md.Set("general.architecture", arch)
-	md.Set("general.alignment", uint32(32))
+	return GGUFMeta(path, md, ws)
+}
+
+// GGUFMeta writes a version-3 GGUF file with caller-supplied metadata (the
+// caller sets general.architecture) and the given F32 tensors.
+func GGUFMeta(path string, md gguf.Metadata, ws []W) error {
+	if _, ok := md["general.alignment"]; !ok {
+		md.Set("general.alignment", uint32(32))
+	}
 	h := gguf.Header{Metadata: md, Tensors: make([]gguf.TensorInfo, len(ws))}
 	for i, w := range ws {
 		dims := make([]uint64, len(w.Shape))

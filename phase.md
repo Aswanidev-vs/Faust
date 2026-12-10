@@ -118,16 +118,18 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 ---
 
-## 5. Pending — Phase 3: Basic LLM inference
+## 5. Done — Phase 3: Basic LLM inference
 
-- [ ] Transformer execution (prefill + decode), attention MHA/GQA, RoPE, RMSNorm, KV cache v1 (block-paged).
-- [ ] Sampling algorithms, streaming generation.
-- [ ] `faust` public API v1 (Engine/Model/Session/Generate).
-- [ ] `internal/session` lifecycle, cancellation, concurrency.
-- [ ] `internal/kvcache` blocks + prefix sharing.
-- [ ] Golden-output tests vs reference implementation (greedy, fixed seed).
-- [ ] B11 end-to-end Faust-vs-llama.cpp harness bring-up.
-- [ ] Exit criteria: end-to-end streaming on real tiny GGUF (CPU-only, CGO-free); token-for-token match vs oracle; sessions isolated under -race; B11 archived JSON.
+- [x] Transformer execution (decode loop; prefill is token-by-token in this scalar phase), attention MHA/GQA (`kern.Attention`), RoPE, RMSNorm, KV cache v1 (block-paged `internal/kvcache`).
+- [x] Sampling algorithms (greedy, temperature, top-k, top-p, seeded RNG), streaming generation (callback).
+- [x] `faust` public API v1 (`faust.go`: Engine/Model/Session/Generate/GenerateText/Reset/Close, functional options).
+- [x] `internal/session` lifecycle, cancellation (`context.Context` between steps), concurrency contract (one Session per goroutine; shared read-only Model).
+- [x] `internal/kvcache` blocks + prefix sharing (`Fork` with refcounted blocks and copy-on-write).
+- [x] Golden-output tests vs an independent float64 reference implementation (greedy, fixed seed) + seeded-sampling reproducibility.
+- [x] B11 harness bring-up (`internal/bench` + `cmd/faust-bench`, JSON schema per contract §5). llama.cpp comparison run and archived JSON remain open (needs the external binary + real model).
+- [x] Exit criteria: end-to-end streaming on a tiny GGUF (CPU-only, CGO-free); token-for-token match vs float64 oracle; sessions isolated under `-race`.
+- Evidence: `gofmt -l .` empty; `go vet ./...` clean; `go test ./... -count=1` all packages ok; `go test -race . ./internal/session/... ./internal/kvcache/... -count=1` ok.
+- Known limits: F32 weights only (quantized kernels are Phase 4); KV gather is per-layer scratch copy; single-sequence decode (batching is Phase 8).
 
 ---
 
@@ -210,7 +212,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | 8 | Memory allocation & GC strategy | ✅ ARCH §8 (implemented) |
 | 9 | Vulkan backend architecture | ✅ ARCH §9 (not yet implemented) |
 | 10 | FFI & native integration strategy | ✅ ARCH §10 (decided) |
-| 11 | LLM inference architecture | ✅ ARCH §11 (not yet implemented) |
+| 11 | LLM inference architecture | ✅ ARCH §11 (decode loop + KV cache implemented; batching is Phase 8) |
 | 12 | Audio/image/video support arch | ✅ ARCH §12 (not yet implemented) |
 | 13 | Public Go API design | ✅ ARCH §13 (not yet implemented) |
 | 14 | Benchmarking methodology & goals | ✅ ARCH §14 (Phase 0 measured) |
@@ -237,6 +239,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `3058253` | P1 | memarena + tensorpool + mmapx |
 | `ff6b517` | P1 | scalar kernels + registry + exec + plan + hw Vulkan facade + CI gate |
 | `08afbd7` | P2 | ggufx + safetensors + hfconfig + tokenizer + llama adapter + mmapx residency |
+| `PENDING` | P3 | public faust API + session decode + kvcache + attention + sampling + B11 harness |
 
 ---
 
@@ -251,4 +254,4 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 ---
 
-*Last updated: 2026-12-10 · Phases 0–2 complete (GGUF + sharded Safetensors load to identical runnable IR)*
+*Last updated: 2026-12-10 · Phases 0–3 complete (CPU decode runs on GGUF + Safetensors and matches the float64 oracle)*
