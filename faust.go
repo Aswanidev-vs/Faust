@@ -564,3 +564,12 @@ func (s *Session) Close() error {
 	}
 	return s.s.Close()
 }
+
+// CountTokens returns how many tokens prompt encodes to under the model's
+// tokenizer (the same count Generate uses internally).
+func (s *Session) CountTokens(prompt string) (int, error) {
+	if s == nil || s.s == nil {
+		return 0, ErrClosed
+	}
+	return s.s.CountTokens(prompt)
+}

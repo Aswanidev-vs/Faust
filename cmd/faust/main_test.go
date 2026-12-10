@@ -300,3 +300,28 @@ func TestMan(t *testing.T) {
 		t.Fatal("man accepted an unknown command")
 	}
 }
+
+// TestRunStats: realtime stats (TTFT, tok/s, in/out/total) go to stderr and
+// are silenced by --quiet; stdout stays pure text.
+func TestRunStats(t *testing.T) {
+	path := tinyGGUF(t)
+	stdout, stderr, err := execFull(t, "run", path, "--prompt", "ab", "--max-new", "3", "--temp", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ttft=", "tok/s=", "in=1", "out=", "total="} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stats missing %q:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stdout, "tok/s") || strings.Contains(stdout, "in=") {
+		t.Fatalf("stats leaked into stdout: %q", stdout)
+	}
+	_, quietErr, err := execFull(t, "run", path, "--prompt", "ab", "--max-new", "1", "--temp", "0", "--quiet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quietErr != "" {
+		t.Fatalf("--quiet stderr = %q, want empty", quietErr)
+	}
+}

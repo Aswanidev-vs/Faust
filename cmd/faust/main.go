@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"faust"
 	"faust/internal/format"
@@ -266,21 +267,54 @@ func newRunCmd() *cobra.Command {
 					ctxLen, effThreads, effBlock, sampling.Temperature, sampling.TopK, sampling.TopP, sampling.Seed, budget, gc)
 			}
 
+			inTokens, err := s.CountTokens(prompt)
+			if err != nil {
+				return err
+			}
+
 			// The public Generate is open-ended; the CLI's token budget is
 			// enforced by a sentinel the callback returns at the limit.
 			limit := errors.New("token limit reached")
+			errOut := cmd.ErrOrStderr()
+			start := time.Now()
+			var first time.Time
 			count := 0
 			err = s.Generate(ctx, prompt, func(tok faust.Token) error {
 				if _, werr := fmt.Fprint(out, tok.Text); werr != nil {
 					return werr
 				}
 				count++
+				if count == 1 {
+					first = time.Now()
+				}
+				if !quiet {
+					// Realtime line: TTFT first, then generation rate since the
+					// first token (prompt processing is excluded from tok/s).
+					elapsed := time.Since(first)
+					tps := 0.0
+					if count > 1 && elapsed > 0 {
+						tps = float64(count-1) / elapsed.Seconds()
+					}
+					fmt.Fprintf(errOut, "\r  ttft=%s tokens=%d tok/s=%.1f",
+						first.Sub(start).Round(time.Millisecond), count, tps)
+				}
 				if maxNew > 0 && count >= maxNew {
 					return limit
 				}
 				return nil
 			})
 			fmt.Fprintln(out)
+			if !quiet {
+				elapsed := time.Since(start)
+				genElapsed := time.Since(first)
+				tps := 0.0
+				if count > 1 && genElapsed > 0 {
+					tps = float64(count-1) / genElapsed.Seconds()
+				}
+				fmt.Fprintf(errOut, "\r  in=%d out=%d total=%d ttft=%s tok/s=%.1f elapsed=%s\n",
+					inTokens, count, inTokens+count, first.Sub(start).Round(time.Millisecond),
+					tps, elapsed.Round(time.Millisecond))
+			}
 			if errors.Is(err, limit) || (err != nil && ctx.Err() != nil) {
 				return nil
 			}

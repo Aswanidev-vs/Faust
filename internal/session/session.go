@@ -443,3 +443,17 @@ func (s *Session) matvec(dst, w, in []float32, rows, cols int) error {
 	}
 	return kern.MatVecDot(dst, s.args[:2], kern.Attrs{Rows: rows, Cols: cols})
 }
+
+// CountTokens returns the token count of text under the session's BPE. It
+// reuses the same encoder as generation, so a reported input count matches
+// what Generate actually fed to the model.
+func (s *Session) CountTokens(text string) (int, error) {
+	if s.bpe == nil {
+		return 0, fmt.Errorf("session: no tokenizer")
+	}
+	ids, err := s.bpe.Encode(text)
+	if err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
