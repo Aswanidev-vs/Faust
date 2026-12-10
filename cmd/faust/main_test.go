@@ -1,0 +1,158 @@
+package main
+
+import (
+	"bytes"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"faust/internal/format/fixture"
+	"github.com/abrander/gguf"
+)
+
+const (
+	tHidden = 4
+	tHeads  = 2
+	tKV     = 1
+	tInter  = 8
+	tVocab  = 5
+)
+
+func gen(n int, seed float64) []float32 {
+	out := make([]float32, n)
+	for i := range out {
+		out[i] = float32(0.6*float64(i)*0.01 + seed)
+	}
+	return out
+}
+
+// tinyGGUF writes a runnable 1-layer model with a 5-piece BPE vocab.
+func tinyGGUF(t *testing.T) string {
+	t.Helper()
+	md := gguf.Metadata{}
+	md.Set("general.architecture", "llama")
+	md.Set[uint32]("llama.embedding_length", tHidden)
+	md.Set[uint32]("llama.block_count", 1)
+	md.Set[uint32]("llama.attention.head_count", tHeads)
+	md.Set[uint32]("llama.attention.head_count_kv", tKV)
+	md.Set[uint32]("llama.feed_forward_length", tInter)
+	md.SetArray("tokenizer.ggml.tokens", []string{"a", "b", "ab", "c", "</s>"})
+	md.SetArray("tokenizer.ggml.merges", []string{"a b"})
+	md.Set[uint32]("tokenizer.ggml.eos_token_id", 4)
+	ws := []fixture.W{
+		{Name: "token_embd.weight", Shape: []int64{tVocab, tHidden}, Data: gen(tVocab*tHidden, 0.3)},
+		{Name: "blk.0.attn_norm.weight", Shape: []int64{tHidden}, Data: []float32{1, 0.8, 1.2, 0.9}},
+		{Name: "blk.0.attn_q.weight", Shape: []int64{tHidden, tHidden}, Data: gen(tHidden*tHidden, 1.1)},
+		{Name: "blk.0.attn_k.weight", Shape: []int64{2, tHidden}, Data: gen(2*tHidden, 2.2)},
+		{Name: "blk.0.attn_v.weight", Shape: []int64{2, tHidden}, Data: gen(2*tHidden, 3.3)},
+		{Name: "blk.0.attn_output.weight", Shape: []int64{tHidden, tHidden}, Data: gen(tHidden*tHidden, 4.4)},
+		{Name: "blk.0.ffn_norm.weight", Shape: []int64{tHidden}, Data: []float32{0.9, 1.1, 1, 1.3}},
+		{Name: "blk.0.ffn_gate.weight", Shape: []int64{tInter, tHidden}, Data: gen(tInter*tHidden, 5.5)},
+		{Name: "blk.0.ffn_up.weight", Shape: []int64{tInter, tHidden}, Data: gen(tInter*tHidden, 6.6)},
+		{Name: "blk.0.ffn_down.weight", Shape: []int64{tHidden, tInter}, Data: gen(tHidden*tInter, 7.7)},
+		{Name: "output_norm.weight", Shape: []int64{tHidden}, Data: []float32{1, 1, 0.7, 1.4}},
+		{Name: "output.weight", Shape: []int64{tVocab, tHidden}, Data: gen(tVocab*tHidden, 8.8)},
+	}
+	path := filepath.Join(t.TempDir(), "tiny.gguf")
+	if err := fixture.GGUFMeta(path, md, ws); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// exec runs the root command with args and returns stdout.
+func exec(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	root := newRootCmd()
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), err
+}
+
+func TestVersion(t *testing.T) {
+	out, err := exec(t, "version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "faust ") || !strings.Contains(out, "windows/amd64") {
+		t.Fatalf("version output = %q", out)
+	}
+}
+
+func TestDevices(t *testing.T) {
+	out, err := exec(t, "devices")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "CPU:") {
+		t.Fatalf("devices output = %q", out)
+	}
+	jsonOut, err := exec(t, "devices", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(jsonOut, `"kind": "cpu"`) {
+		t.Fatalf("devices --json output = %q", jsonOut)
+	}
+}
+
+func TestInspect(t *testing.T) {
+	path := tinyGGUF(t)
+	out, err := exec(t, "inspect", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"format: GGUF", "architecture: llama", "tensors: 12"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("inspect output missing %q:\n%s", want, out)
+		}
+	}
+	named, err := exec(t, "inspect", path, "--names")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(named, "blk.0.attn_q.weight") {
+		t.Fatalf("inspect --names output = %q", named)
+	}
+	if _, err := exec(t, "inspect", filepath.Join(t.TempDir(), "missing.gguf")); err == nil {
+		t.Fatal("inspect accepted a missing file")
+	}
+}
+
+func TestRun(t *testing.T) {
+	path := tinyGGUF(t)
+	out1, err := exec(t, "run", path, "--prompt", "ab", "--max-new", "3", "--temp", "0")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if strings.TrimSpace(out1) == "" {
+		t.Fatal("run generated nothing")
+	}
+	again, err := exec(t, "run", path, "--prompt", "ab", "--max-new", "3", "--temp", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out1 != again {
+		t.Fatalf("greedy run not deterministic: %q vs %q", out1, again)
+	}
+	seeded1, err := exec(t, "run", path, "--prompt", "ab", "--max-new", "3", "--temp", "0.9", "--seed", "7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seeded2, err := exec(t, "run", path, "--prompt", "ab", "--max-new", "3", "--temp", "0.9", "--seed", "7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seeded1 != seeded2 {
+		t.Fatalf("seeded run not reproducible: %q vs %q", seeded1, seeded2)
+	}
+}
+
+func TestUnknownCommand(t *testing.T) {
+	if _, err := exec(t, "frobnicate"); err == nil {
+		t.Fatal("unknown command accepted")
+	}
+}

@@ -1,35 +1,235 @@
+// Command faust is the CLI: inspect models, list devices, and run inference.
+// It is a thin shell over the public faust API plus read-only internal format
+// helpers; no inference logic lives here.
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"path/filepath"
 
+	"faust"
+	"faust/internal/format"
+	"faust/internal/format/ggufx"
+	"faust/internal/format/hfconfig"
+	"faust/internal/format/safetensors"
 	"faust/internal/hw"
+	"faust/internal/mmapx"
+	"github.com/spf13/cobra"
 )
 
 // version is overridden at build time via -ldflags "-X main.version=...".
 var version = "dev"
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Println("usage: faust <version|devices>")
-		return
+	if err := newRootCmd().Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "faust:", err)
+		os.Exit(1)
 	}
-	switch os.Args[1] {
-	case "version":
-		fmt.Printf("faust %s (%s/%s)\n", version, hw.Info().GOOS, hw.Info().GOARCH)
-	case "devices":
-		c := hw.Info()
-		fmt.Printf("CPU: %s/%s, %d logical CPUs\n", c.GOOS, c.GOARCH, c.NumCPU)
-		if gpus, err := hw.VulkanDevices(); err != nil {
-			fmt.Printf("Vulkan: unavailable (%v)\n", err)
-		} else {
-			for _, g := range gpus {
-				fmt.Printf("Vulkan: %s (api %s, driver %s)\n", g.Name, g.APIVersion, g.DriverVersion)
+}
+
+func newRootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:           "faust",
+		Short:         "Faust: Go inference engine (models, devices, generation)",
+		Version:       version,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	root.AddCommand(newVersionCmd(), newDevicesCmd(), newInspectCmd(), newRunCmd())
+	return root
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the version and host platform",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c := hw.Info()
+			fmt.Fprintf(cmd.OutOrStdout(), "faust %s (%s/%s)\n", version, c.GOOS, c.GOARCH)
+			return nil
+		},
+	}
+}
+
+func newDevicesCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "devices",
+		Short: "List CPU and Vulkan devices",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			out := cmd.OutOrStdout()
+			c := hw.Info()
+			devices := []map[string]string{{"kind": "cpu", "name": fmt.Sprintf("%s/%s, %d logical CPUs", c.GOOS, c.GOARCH, c.NumCPU)}}
+			if gpus, err := hw.VulkanDevices(); err != nil {
+				if !errors.Is(err, hw.ErrVulkanUnavailable) {
+					fmt.Fprintf(out, "vulkan probe error: %v\n", err)
+				}
+			} else {
+				for _, g := range gpus {
+					devices = append(devices, map[string]string{
+						"kind": "vulkan", "name": g.Name, "api": g.APIVersion, "driver": g.DriverVersion,
+					})
+				}
 			}
-		}
-	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\nusage: faust <version|devices>\n", os.Args[1])
-		os.Exit(2)
+			if asJSON {
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(devices)
+			}
+			for _, d := range devices {
+				if d["kind"] == "cpu" {
+					fmt.Fprintf(out, "CPU: %s\n", d["name"])
+				} else {
+					fmt.Fprintf(out, "Vulkan: %s (api %s, driver %s)\n", d["name"], d["api"], d["driver"])
+				}
+			}
+			if len(devices) == 1 {
+				fmt.Fprintln(out, "Vulkan: unavailable (build with -tags faust_vulkan)")
+			}
+			return nil
+		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit machine-readable JSON")
+	return cmd
+}
+
+// sniffPath reads a bounded head and classifies the container.
+func sniffPath(path string) (format.Kind, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return format.Unknown, err
+	}
+	defer f.Close()
+	head := make([]byte, 32)
+	n, _ := f.Read(head)
+	return format.Sniff(head[:n]), nil
+}
+
+func newInspectCmd() *cobra.Command {
+	var showNames bool
+	cmd := &cobra.Command{
+		Use:   "inspect <model>",
+		Short: "Validate a model container and print its structure",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			path := args[0]
+			kind, err := sniffPath(path)
+			if err != nil {
+				return err
+			}
+			switch kind {
+			case format.GGUF:
+				g, err := ggufx.Open(path, ggufx.Limits{})
+				if err != nil {
+					return err
+				}
+				defer g.Close()
+				names := g.Names()
+				fmt.Fprintf(out, "format: GGUF\narchitecture: %s\ntensors: %d\n", g.Arch(), len(names))
+				if showNames {
+					for _, n := range names {
+						fmt.Fprintf(out, "  %s\n", n)
+					}
+				}
+			case format.Safetensors:
+				mapped, err := mmapx.Open(path, -1)
+				if err != nil {
+					return err
+				}
+				defer mapped.Close()
+				st, err := safetensors.Open(mapped.Bytes())
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "format: Safetensors\ntensors: %d\n", len(st.Names()))
+				if showNames {
+					for _, n := range st.Names() {
+						fmt.Fprintf(out, "  %s\n", n)
+					}
+				}
+				if cfgData, err := os.ReadFile(filepath.Join(filepath.Dir(path), "config.json")); err == nil {
+					if cfg, err := hfconfig.Load(cfgData); err == nil {
+						fmt.Fprintf(out, "config: model_type=%s hidden=%d layers=%d heads=%d kv_heads=%d vocab=%d\n",
+							cfg.ModelType, cfg.HiddenSize, cfg.NumHiddenLayers, cfg.NumAttentionHeads, cfg.NumKeyValueHeads, cfg.VocabSize)
+					}
+				}
+			case format.Pickle:
+				return fmt.Errorf("%s: %w (convert .pt/.bin offline first)", path, format.ErrPickle)
+			default:
+				return fmt.Errorf("%s: unrecognized model container", path)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&showNames, "names", false, "list every tensor name")
+	return cmd
+}
+
+func newRunCmd() *cobra.Command {
+	var prompt string
+	var maxNew int
+	var ctxLen int
+	var sampling faust.Sampling
+	cmd := &cobra.Command{
+		Use:   "run <model>",
+		Short: "Generate text from a model (streams tokens to stdout)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			// Ctrl-C cancels generation between kernel steps.
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+
+			eng, err := faust.Open()
+			if err != nil {
+				return err
+			}
+			m, err := eng.LoadModel(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			defer m.Close()
+			s, err := m.NewSession(faust.WithContextLength(ctxLen), faust.WithSampling(sampling))
+			if err != nil {
+				return err
+			}
+			defer s.Close()
+
+			// The public Generate is open-ended; the CLI's token budget is
+			// enforced by a sentinel the callback returns at the limit.
+			limit := errors.New("token limit reached")
+			count := 0
+			err = s.Generate(ctx, prompt, func(tok faust.Token) error {
+				if _, werr := fmt.Fprint(out, tok.Text); werr != nil {
+					return werr
+				}
+				count++
+				if maxNew > 0 && count >= maxNew {
+					return limit
+				}
+				return nil
+			})
+			fmt.Fprintln(out)
+			if errors.Is(err, limit) || (err != nil && ctx.Err() != nil) {
+				return nil
+			}
+			return err
+		},
+	}
+	cmd.Flags().StringVarP(&prompt, "prompt", "p", "Hello", "prompt text")
+	cmd.Flags().IntVar(&maxNew, "max-new", 32, "maximum tokens to generate (0 = until context is full)")
+	cmd.Flags().IntVar(&ctxLen, "context", 512, "session context length (prompt + generated)")
+	cmd.Flags().Float64Var(&sampling.Temperature, "temp", 0.8, "sampling temperature (0 = greedy)")
+	cmd.Flags().IntVar(&sampling.TopK, "top-k", 40, "top-k filter (0 = disabled)")
+	cmd.Flags().Float64Var(&sampling.TopP, "top-p", 0.95, "top-p (nucleus) filter (1 = disabled)")
+	cmd.Flags().Int64Var(&sampling.Seed, "seed", 1, "random seed for reproducible sampling")
+	return cmd
 }

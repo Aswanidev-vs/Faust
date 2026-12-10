@@ -57,7 +57,7 @@ by commit via `@latest` pseudo-version. Re-verify at adoption — pins age.
 | `google.golang.org/protobuf` | v1.36.12 | tag (stable; v1.37.0-rc.1 exists, not adopted) |
 | `gonum.org/v1/gonum` | v0.17.0 | tag |
 | `github.com/bbredesen/go-vk` | v1.4.366-0.4.0 | tag (Vulkan fallback primary) |
-| `github.com/christerso/vulkan-go` | v0.0.0-20260618152204-bff25e5b7646 | **NO tags** — pin commit `bff25e5b7646` (primary-conditional, ARCH §9.1) |
+| `github.com/christerso/vulkan-go` | v0.0.0-20260618152204-bff25e5b7646 | **NO tags** — pin commit `bff25e5b7646` in `poc/vulkan/christerso/go.mod` only; rejected as primary (ARCH §9.1), not a main-module dependency |
 | `github.com/abrander/gguf` | v0.0.0-20261020084301-b2659dbc8957 | **NO tags** — pin commit `b2659dbc8957` |
 
 Not pinned in Phase 0 (add only with a benchmark/PoC decision): `klauspost/cpuid/v2`,

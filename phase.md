@@ -258,10 +258,9 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 1. Phase-0 benchmark numbers are single-rep; rerun `-count=3` before quoting externally.
 2. `ARCHITECTURE.md` §16.2 GOMLX entry added; verify table formatting.
-3. `go mod tidy` fails: `tools.go` blank-imports `github.com/christerso/vulkan-go`, whose module has no root package (the PoC uses purego, not that import). Pin is still in `go.mod`; remove/replace the blank import before the next tidy. `x/sys/cpu` and Gonum blank imports were removed as real imports landed.
-4. Fuzz soaks ≥10 min/target not yet run (5 s smokes pass); schedule as CI soak jobs in Phase 9.
-5. Offline tiktoken (vendored ranks + `SetBpeLoader`) not implemented; no counting use case in the current milestone.
-6. abrander/gguf zero-copy `Bytes()` is Unix-only; ggufx slices tensor data from `mmapx` instead (Windows-verified). Revisit only if upstream adds a Windows mmap.
+3. Fuzz soaks ≥10 min/target not yet run (5 s smokes pass); schedule as CI soak jobs in Phase 9.
+4. Offline tiktoken (vendored ranks + `SetBpeLoader`) not implemented; no counting use case in the current milestone.
+5. abrander/gguf zero-copy `Bytes()` is Unix-only; ggufx slices tensor data from `mmapx` instead (Windows-verified). Revisit only if upstream adds a Windows mmap.
 
 ---
 

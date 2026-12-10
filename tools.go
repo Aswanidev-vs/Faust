@@ -9,7 +9,6 @@ package faust
 import (
 	_ "github.com/abrander/gguf"
 	_ "github.com/bbredesen/go-vk"
-	_ "github.com/christerso/vulkan-go"
 	_ "github.com/ebitengine/purego"
 	_ "github.com/edsrzf/mmap-go"
 )

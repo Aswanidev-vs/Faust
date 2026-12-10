@@ -341,7 +341,6 @@ func (b *builder) lowerNode(graph *ir.Graph, node *onnxproto.NodeProto, ni int, 
 		return fmt.Errorf("onnxfront: node %d: unsupported op %q (see SupportedMatrix)", ni, op)
 	}
 	attrs := attrMap(node)
-	_ = entry
 	ins := make([]int, len(node.Input))
 	for i, name := range node.Input {
 		if name == "" {

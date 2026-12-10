@@ -103,9 +103,11 @@ go test ./...
 # With experimental SIMD (required for kern SIMD tiers)
 GOEXPERIMENT=simd go test ./internal/kern/...
 
-# CLI
+# CLI (Cobra: version, devices, inspect, run)
 go run ./cmd/faust version
-go run ./cmd/faust devices
+go run ./cmd/faust devices --json
+go run ./cmd/faust inspect tiny.gguf --names
+go run ./cmd/faust run tiny.gguf --prompt "Once upon a time" --max-new 16 --temp 0
 
 # Benchmarks: kernel microbenchmarks + B11 end-to-end harness
 go test ./internal/kern -bench=. -benchmem
