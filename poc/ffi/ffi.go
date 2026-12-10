@@ -4,7 +4,8 @@
 //
 // purego path: kernel.dll from this directory, loaded at run time.
 // CGO path:    kernel.c is compiled directly into the test binary, so the
-//              same C body is exercised without a DLL on the search path.
+//
+//	same C body is exercised without a DLL on the search path.
 package ffi
 
 import (

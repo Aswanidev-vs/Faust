@@ -12,6 +12,7 @@ package ffi
 import (
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // callbackCalls counts callback invocations so the benchmark can assert the C
@@ -63,15 +64,26 @@ func BenchmarkB2Callback100xCGO(b *testing.B) {
 	}
 }
 
-// BenchmarkB2NewCallbackCost measures one NewCallback call. It runs only
-// 100 iterations (b.N is pinned below), so together with the two callback
-// benchmarks above it consumes at most ~200 of the 2000 callback slots.
+// BenchmarkB2NewCallbackCost measures NewCallback cost. It creates exactly
+// b2NewCallbackCount callbacks for the whole process and reports their mean as
+// ns/op - it does NOT run b.N times: purego's registry holds maxCB=2000 entries
+// and every NewCallback call (even for the same Go func) takes a new slot, so
+// an unbounded loop would exhaust it. Together with the two callback benchmarks
+// above, this PoC consumes well under 200 slots.
 func BenchmarkB2NewCallbackCost(b *testing.B) {
-	b.N = 100
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		if cb := NewCallback(b2Callback); cb == 0 {
-			b.Fatal("NewCallback returned 0")
+	const count = 100
+	ptrs := make([]uintptr, count)
+	start := time.Now()
+	for i := 0; i < count; i++ {
+		ptrs[i] = NewCallback(b2Callback)
+	}
+	elapsed := time.Since(start)
+	for i, p := range ptrs {
+		if p == 0 {
+			b.Fatalf("NewCallback #%d returned 0", i)
 		}
 	}
+	// Override the built-in ns/op: the loop above ran `count` times, not b.N.
+	b.ReportMetric(float64(elapsed.Nanoseconds())/count, "ns/op")
+	b.ReportMetric(count, "callbacks")
 }

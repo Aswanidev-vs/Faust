@@ -1,0 +1,249 @@
+# Faust — Phase Tracker
+
+Project: high-performance Go inference engine (PRD: `prd.md`, blueprint: `ARCHITECTURE.md`).
+Module: `faust` · Go 1.27.5 (host: windows/amd64, Ryzen 5 5600H, GTX 1650 + AMD Radeon).
+Status convention: ✅ done · 🔄 in progress · ⏳ pending · ❌ blocked/rejected.
+
+---
+
+## 0. Done — architecture & research (commit `cae541e`)
+
+- PRD (944 lines) analyzed via 4 parallel Context7 research agents.
+- `ARCHITECTURE.md` (20/20 PRD §13 deliverables + 2 appendices).
+- `docs/research/R1`–`R4` (1,449 lines) of verified evidence; `docs/research/README.md`.
+- All facts tagged verified/unknown; no invented numbers.
+
+Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abrander/gguf, protobuf+generated ONNX bindings, custom Safetensors reader, edsrzf/mmap-go, custom tokenizers, purego default FFI, custom arena (Go arena experiment rejected), Gonum oracle/FFT, FFmpeg subprocess for media, GOMLX rejected as runtime (optional 2nd oracle).
+
+---
+
+## 1. Done — Phase 0: Feasibility, PoCs, benchmarks
+
+### 1.1 Scaffold (commit `5079a1b`) ✅
+- `go.mod`/`go.sum` pins (x/sys v0.51.0, purego v0.11.3, mmap-go v1.2.0, protobuf v1.36.12, gonum v0.17.0, christerso pseudo-version, abrander pseudo-version).
+- `docs/contract.md` (shared Phase-0/1 contract, pins, coding rules, build tags, benchmark JSON schema, commit convention).
+- `Makefile` + `scripts/build.ps1`, `.github/workflows/ci.yml` (Windows+Linux, amd64).
+- `cmd/faust` (version/devices stubs), `cmd/faust-bench` stub, `internal/hw` stub, `tools.go`, `poc/README.md`.
+- Verified: `go build ./...`, `go vet ./...`, `faust devices/version` run.
+
+### 1.2 SIMD PoC (commit `867f0a8`) ✅ — `poc/simd/`
+- `GOEXPERIMENT=simd` required on go1.27.5; build fails without it (verified).
+- Portable `simd`: dot 4096 scalar 3724 ns/op → 875.8 ns/op (~4.3x); archsimd 777.4 (~4.8x).
+- MatVec 1024×1024: scalar 0.771 ms → simd 0.276 ms (2.8x).
+- Q8_0: scalar 6645 ns/op, simd 8738 ns/op (slower — portable simd lacks int8 widening MAC; archsimd Int8x32 needed in Phase 4).
+- Cross-compile: linux/arm64 and js/wasm both exit 0 (compile-only; runtime unknown).
+- Feature matrix: AVX/AVX2/FMA true; AVX512 false; VectorBitSize 256; Emulated false.
+
+### 1.3 FFI benchmarks B1–B3 (commit `33d85fd`) ✅ — `poc/ffi/`
+- B1 empty call: Go 0.26 ns, CGO 28.7 ns, purego 127.5 ns (purego 4.4× CGO).
+- B2 callback ×100: CGO 9.45 µs, purego 9.76 µs; 2000-slot cap (R4-verified) → create once at init.
+- B3 Q8_0 dot: scalar wins at n=32 (87 ns vs 208 CGO / 754 purego); C wins at n=4096 (2046 ns vs 10,974 scalar).
+- Decision: dispatch FFI per-row/matvec, never per-block; default purego, CGO only if ≥2× at row granularity.
+
+### 1.4 Vulkan PoC P1–P10 (commit `8ed77c4`) ✅ — `poc/vulkan/`
+- bbredesen/go-vk (primary): P1/P3/P6 PASS on Windows, both GPUs (GTX 1650 + AMD Radeon). Compute dispatch + readback verified (`c[0..3]=[0 3 6 9]`, 1024 floats correct).
+- christerso/vulkan-go (rejected primary): does not compile on Windows (undefined purego.Dlopen; loader Linux-only). PASS on Linux/lavapipe (WSL2).
+- Decision: bbredesen = PRIMARY Vulkan binding. Subgroup/timeline = hardware-supported (vulkaninfo), but binding pNext-by-value quirk means Phase 5 must read return values.
+- Shared `add.spv` (vec4 add, push-constant count) compiled with glslangValidator 11:16.1.0.
+
+### 1.5 Misc benchmarks B4–B10 (commit `8ed77c4`) ✅ — `poc/misc/`
+- B4 arena: 1.3/1.4/1.5 ns/op, 0 allocs vs make 85 µs/2.23 ms/7.47 ms. Custom arena confirmed.
+- B5 pool: bounded channel 846 ns vs sync.Pool 41 ns → Phase 1 uses mutex+slice stack.
+- B6 FFT: Gonum adopted (correct ≤1e-9 vs naive DFT, 0 allocs; RealFFT 2× faster than complex FFT).
+- B8 GC: GOGC 100→18.1 ms, 200→8.6 ms, 400→8.8 ms; SetMemoryLimit always respected.
+- B9 image: stdlib PNG 9.5 ms, JPEG 8.3 ms → viable for Phase 7.
+- B10 mmap: first-touch 120.5 ms (2227 MB/s) vs ReadFile 193.1 ms (1390 MB/s, 256 MiB alloc) → mmap confirmed.
+- `poc/benchdata/machine.json` (Ryzen 5 5600H, 13 GiB, GTX 1650 + AMD Radeon, gcc 15.2).
+
+### 1.6 Phase 0 gate (commit `33d85fd`) ✅ — `docs/PHASE0-GATE.md`
+- bbredesen = PRIMARY Vulkan; christerso rejected.
+- Gonum FFT adopted.
+- Default FFI = purego; CGO only with ≥2× row-granularity proof.
+- GOMLX investigated → rejected as runtime (optional 2nd oracle).
+
+---
+
+## 2. Done — Phase 1: Core tensor engine (partial)
+
+### 2.1 CPU features (commit `28ef2e0`) ✅ — `internal/cpufeat/`, `internal/hw/`
+- x/sys/cpu v0.51.0 detection: AVX/AVX2/AVX512F/AVX512BW/FMA3/AVXVNNI/SSE42/NEON/SVE2.
+- Host: AVX2=true, AVX512=false, FMA3=true (matches poc/simd).
+- Detector seam for future klauspost/cpuid.
+- hw.Info() signature preserved; Model from env or "unknown".
+
+### 2.2 Core types (commit `68dc215`) ✅ — `internal/tensor/`, `internal/ir/`, `internal/ir/opt/`
+- tensor: DType (F32..Q6_K), Shape with overflow-checked Numel, Tensor struct, Validate, F32s (copy-based, Phase 1), Contiguous.
+- ir: OpID (10 ops), Value, Node, Graph, Validate (topological, no shadows).
+- opt: ShapePropagate (MatVec/MatMul/Add/Mul/RMSNorm/LayerNorm/Softmax/RoPE/SiLU/GELU), DeadCodeElim with renumbering.
+- All tests pass.
+
+### 2.3 Memory (commit `3058253`) ✅ — `internal/memarena/`, `internal/tensorpool/`, `internal/mmapx/`
+- memarena: Arena with Alloc/Bytes/Reset/Free/Gen/Stats; cap-exceeded error (never panic/unbounded); 64B alignment.
+- tensorpool: bounded pool with mutex+slice stack (Phase-0 lesson applied); Get/Put/Stats/Len; -race clean.
+- mmapx: edsrzf/mmap-go wrapper with size guard, Linux madvise, Close ownership, AddCleanup safety net.
+- All tests pass (-race clean).
+
+### 2.4 Scalar kernels ⏳ — `internal/kern/` NOT YET CREATED
+- P1-KERN agent was cancelled twice; no files landed.
+- Required: MatVec, MatMul, Add, Mul, RMSNorm, LayerNorm, Softmax, RoPE, SiLU, GELU (all []float32, no allocs, shape-checked errors).
+- Registry (OpID → KernelFunc) + Exec (graph interpreter).
+- Every kernel must have scalar oracle test + AllocsPerRun==0 assertions.
+- Status: **pending** (next priority).
+
+---
+
+## 3. Pending — Phase 1 completion
+
+- [ ] 2.4 internal/kern scalar kernels + registry + Exec.
+- [ ] Plan package (internal/plan) — placement/buffer planning (Phase 2 dependency).
+- [ ] hw Vulkan probe facade (internal/hw device enumeration shared by CPU/Vulkan).
+- [ ] Exit criteria (ARCH §19 Phase 1): every §7-priority op has scalar kernel + oracle test; 0 allocs/run after warm-up; arena cap-exceed/double-Put error under test; CPU-only graph execution demo (hand IR → correct output vs Gonum oracle).
+
+---
+
+## 4. Pending — Phase 2: GGUF + Safetensors
+
+- [ ] `internal/format/ggufx` validation wrapper over abrander/gguf (count caps, overflow checks, alignment, GGML→DType/QuantInfo mapping).
+- [ ] Custom Safetensors reader + sharding (`internal/format/safetensors`).
+- [ ] `internal/format/hfconfig` (stdlib encoding/json).
+- [ ] `internal/mmapx` integration for weight residency.
+- [ ] Tokenizer stack: GGUF builder, HF-json reader, SentencePiece BPE, offline tiktoken.
+- [ ] First architecture adapter (Llama-class) building IR from GGUF/Safetensors+config.
+- [ ] Fuzz harnesses for all parsers.
+- [ ] Exit criteria: tiny GGUF + sharded Safetensors load to identical IR; fuzz runs (≥10 min/target) zero panics; pickle magic rejected at sniffing; adapter produces runnable IR.
+
+---
+
+## 5. Pending — Phase 3: Basic LLM inference
+
+- [ ] Transformer execution (prefill + decode), attention MHA/GQA, RoPE, RMSNorm, KV cache v1 (block-paged).
+- [ ] Sampling algorithms, streaming generation.
+- [ ] `faust` public API v1 (Engine/Model/Session/Generate).
+- [ ] `internal/session` lifecycle, cancellation, concurrency.
+- [ ] `internal/kvcache` blocks + prefix sharing.
+- [ ] Golden-output tests vs reference implementation (greedy, fixed seed).
+- [ ] B11 end-to-end Faust-vs-llama.cpp harness bring-up.
+- [ ] Exit criteria: end-to-end streaming on real tiny GGUF (CPU-only, CGO-free); token-for-token match vs oracle; sessions isolated under -race; B11 archived JSON.
+
+---
+
+## 6. Pending — Phase 4: CPU performance optimization
+
+- [ ] SIMD tiers (portable + archsimd) in `internal/kern` with build tags.
+- [ ] Fused quant MatVec/dot (Q8_0/Q4_0/Q4_1/Q5_0/Q5_1/Q4_K/Q5_K/Q6_K).
+- [ ] Cache-aware blocking, multithreaded CPU execution with per-worker scratch.
+- [ ] GC config finalized from B8 (GOGC 200 + SetMemoryLimit).
+- [ ] archsimd Int8x32 for Q8_0 (Phase-0 finding).
+- [ ] FFI decision: purego vs CGO per kernel via B3-style measurement.
+- [ ] Exit criteria: SIMD tier correctness vs scalar oracle; quant kernels beat dequantize-then-Gonum on allocation counters; 0 hot-path allocs/token.
+
+---
+
+## 7. Pending — Phase 5: Vulkan backend
+
+- [ ] Device manager (bbredesen binding): instance/device enumeration, feature/limit probe.
+- [ ] Suballocator (VMA-lite), descriptor pool, pipeline cache, command/queue scheduler.
+- [ ] SPIR-V shaders (Slang/glslc toolchain; glslangValidator available).
+- [ ] GPU kernels: MatMul, quantized MatMul, MatVec, attention, softmax, RMSNorm, RoPE, quant/dequant, convolution, elementwise, fused transformer ops.
+- [ ] Hybrid CPU/GPU scheduler (cost model, §9.4).
+- [ ] macOS/MoltenVK matrix (P8) — subgroup/timeline/float16/push-constant limits.
+- [ ] Exit criteria: compute dispatch+readback on real GPU; placement wins only where measured; graceful CPU fallback.
+
+---
+
+## 8. Pending — Phase 6: ONNX frontend
+
+- [ ] Protobuf-generated `onnx.proto` bindings (`internal/format/onnxproto/`).
+- [ ] ONNX frontend: parse → validate (opset, ir_version, shapes) → lower to IR.
+- [ ] Constant folding, graph simplification, backend partitioning.
+- [ ] Supported-op/opset/dtype matrix published (generated from kernel registry).
+- [ ] Exit criteria: transformer graph import + execution on CPU; unsupported ops = import error (never silent).
+
+---
+
+## 9. Pending — Phase 7: Audio, image, video
+
+- [ ] Audio: STFT, mel spectrograms, FFT (Gonum primary), resampling (FFmpeg CLI or custom windowed-sinc), Whisper-class models.
+- [ ] Image/vision: preprocessing kernels, convolution, ViT, VAE, diffusion components.
+- [ ] Video: frame processing, temporal attention, 3D convolution, spatial/temporal ops.
+- [ ] Media decode via FFmpeg/ffprobe subprocess (`internal/media`).
+- [ ] Exit criteria: multimodal inference on shared runtime; media decode stays out-of-process.
+
+---
+
+## 10. Pending — Phase 8: Advanced inference
+
+- [ ] Continuous batching.
+- [ ] Paged KV cache, prefix caching, quantized KV cache.
+- [ ] Speculative decoding.
+- [ ] Operator fusion, graph execution caching.
+- [ ] Multi-device execution where practical.
+- [ ] Exit criteria: throughput improvement measured on B11 harness; correctness maintained.
+
+---
+
+## 11. Pending — Phase 9: Production readiness
+
+- [ ] Cross-platform CI (Windows/Linux/macOS × amd64/arm64).
+- [ ] Fuzz soak (all parsers, arena bounds, KV construction).
+- [ ] Performance regression testing, dependency audits.
+- [ ] Documentation, packaging, stable API.
+- [ ] Exit criteria: all tests pass on all target platforms; fuzz runs (24 h) zero panics; API frozen at v1.0.
+
+---
+
+## 12. Architecture deliverables status (PRD §13)
+
+| # | Deliverable | Status |
+|---|---|---|
+| 1 | Executive overview | ✅ ARCH §1 |
+| 2 | Architectural design & subsystems | ✅ ARCH §2 |
+| 3 | System architecture diagram | ✅ ARCH §3 (mermaid) |
+| 4 | Module & package structure | ✅ ARCH §4 |
+| 5 | Tensor & graph IR design | ✅ ARCH §5 (partially implemented) |
+| 6 | GGUF/ONNX/Safetensors import arch | ✅ ARCH §6 (not yet implemented) |
+| 7 | CPU kernel & SIMD strategy | ✅ ARCH §7 (not yet implemented) |
+| 8 | Memory allocation & GC strategy | ✅ ARCH §8 (implemented) |
+| 9 | Vulkan backend architecture | ✅ ARCH §9 (not yet implemented) |
+| 10 | FFI & native integration strategy | ✅ ARCH §10 (decided) |
+| 11 | LLM inference architecture | ✅ ARCH §11 (not yet implemented) |
+| 12 | Audio/image/video support arch | ✅ ARCH §12 (not yet implemented) |
+| 13 | Public Go API design | ✅ ARCH §13 (not yet implemented) |
+| 14 | Benchmarking methodology & goals | ✅ ARCH §14 (Phase 0 measured) |
+| 15 | Security & memory-safety considerations | ✅ ARCH §15 |
+| 16 | Dependency discovery & comparison report | ✅ ARCH §16 |
+| 17 | Selected library & tech stack (versions) | ✅ ARCH §17 |
+| 18 | Custom Faust library development specs | ✅ ARCH §18 |
+| 19 | Phased implementation roadmap | ✅ ARCH §19 (Phases 0–9) |
+| 20 | Technical risks, bottlenecks, mitigation | ✅ ARCH §20 |
+
+---
+
+## 13. Git history summary
+
+| Commit | Phase | Scope |
+|---|---|---|
+| `cae541e` | Docs | Architecture + R1–R4 research |
+| `5079a1b` | P0 | Scaffold (module, contract, CI, CLI stubs) |
+| `8ed77c4` | P0 | Bench (B4–B10) + machine profile + bbredesen Vulkan P1/P3/P6 |
+| `867f0a8` | P0 | SIMD PoC (GOEXPERIMENT=simd) + GOMLX decision |
+| `33d85fd` | P0 | FFI B1–B3 + christerso BLOCKED + gate decisions |
+| `28ef2e0` | P1 | cpufeat + hw probe |
+| `68dc215` | P1 | tensor + IR + optimizer skeleton |
+| `3058253` | P1 | memarena + tensorpool + mmapx |
+
+---
+
+## 14. Open issues / known gaps
+
+1. `internal/kern/` (P1.4) never landed — two savant agents cancelled. **Highest priority.**
+2. `poc/ffi/b2_test.go` has a dirty modification (salvaged agent) — review before next commit.
+3. `internal/plan/` not started (needed for Phase 2).
+4. Phase-0 benchmark numbers are single-rep; rerun `-count=3` before quoting externally.
+5. `poc/vulkan/christerso/poc/vulkan/{bbredesen,christerso}/go.mod` deletions in working tree — leftover from nested-agent mistake; clean up.
+6. `ARCHITECTURE.md` §16.2 GOMLX entry added; verify table formatting.
+7. `docs/contract.md` `tools.go` blank-imports `golang.org/x/sys/cpu` — remove as real imports land.
+
+---
+
+*Last updated: 2026-12-10 · Phase 0 complete · Phase 1 ~75% complete (kern pending)*
