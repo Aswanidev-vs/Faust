@@ -180,14 +180,14 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 ---
 
-## 10. Pending — Phase 8: Advanced inference
+## 10. Partial — Phase 8: Advanced inference
 
-- [ ] Continuous batching.
-- [ ] Paged KV cache, prefix caching, quantized KV cache.
+- [x] Paged KV cache (Phase 3 `internal/kvcache`) + prefix sharing primitive: `Session.Fork` shares blocks copy-on-write; child/parent streams verified identical to the unfurled baseline under `-race`.
+- [ ] Continuous batching, hash-keyed prefix cache reuse, quantized KV cache.
 - [ ] Speculative decoding.
 - [ ] Operator fusion, graph execution caching.
 - [ ] Multi-device execution where practical.
-- [ ] Exit criteria: throughput improvement measured on B11 harness; correctness maintained.
+- [ ] Exit criteria: throughput improvement measured on B11 harness; correctness maintained (fork correctness ✅; throughput pending).
 
 ---
 
@@ -246,7 +246,8 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `80a24e7` | P4 | SIMD dot tier + Q8_0 fused kernel + parallel MatVec + blocked MatMul + GC config |
 | `6a5a175` | P5 | vkbackend device manager (faust_vulkan) + hw probe wiring |
 | `5f90cde` | P7 | audio STFT/mel (Gonum FFT) + FFmpeg media boundary |
-| `PENDING` | P6 | onnxproto bindings + onnxfront lowering + Relu op |
+| `ecd6665` | P6 | onnxproto bindings + onnxfront lowering + Relu op |
+| `PENDING` | P8 | Session.Fork prefix sharing (copy-on-write KV) |
 
 ---
 

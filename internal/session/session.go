@@ -94,6 +94,31 @@ func NewSession(m *Model, bpe *tokenizer.BPE, sampling Sampling, ctxLen int) (*S
 // length is exhausted.
 func (s *Session) Remaining() int { return s.ctxLen - s.pos }
 
+// Fork returns a session that shares this session's KV prefix (block-shared,
+// copy-on-write) and continues from the same position with fresh scratch and
+// a freshly seeded RNG. Writes in either session clone shared blocks first,
+// so the two streams diverge without corrupting the shared prefix. This is
+// the Phase 8 prefix-sharing primitive; hash-keyed prefix reuse across
+// sessions is layered on top by callers.
+func (s *Session) Fork() (*Session, error) {
+	if s.closed {
+		return nil, fmt.Errorf("session: closed")
+	}
+	child, err := NewSession(s.m, s.bpe, s.sampling, s.ctxLen)
+	if err != nil {
+		return nil, err
+	}
+	forked, err := s.kv.Fork()
+	if err != nil {
+		child.Close()
+		return nil, err
+	}
+	child.kv.Close() // unused empty cache from NewSession
+	child.kv = forked
+	child.pos = s.pos
+	return child, nil
+}
+
 // Reset drops all cached context: the next Generate starts at position 0.
 func (s *Session) Reset() {
 	if s.closed {

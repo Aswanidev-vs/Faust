@@ -486,6 +486,19 @@ func (s *Session) GenerateText(ctx context.Context, prompt string, maxNew int) (
 	return b.String(), nil
 }
 
+// Fork creates a session sharing this session's KV prefix. The two sessions
+// diverge copy-on-write: generating in one never disturbs the other.
+func (s *Session) Fork() (*Session, error) {
+	if s == nil || s.s == nil {
+		return nil, ErrClosed
+	}
+	child, err := s.s.Fork()
+	if err != nil {
+		return nil, err
+	}
+	return &Session{s: child}, nil
+}
+
 // Reset drops the KV cache so the next Generate starts a fresh sequence.
 func (s *Session) Reset() {
 	if s != nil && s.s != nil {

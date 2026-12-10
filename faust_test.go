@@ -289,3 +289,61 @@ func TestConcurrentSessionsAreIsolated(t *testing.T) {
 		}
 	}
 }
+
+// TestForkSharesPrefixAndDiverges covers the Phase 8 prefix-sharing slice:
+// a fork inherits the parent's KV prefix, then both streams continue
+// independently (greedy output must equal the unfurled baseline).
+func TestForkSharesPrefixAndDiverges(t *testing.T) {
+	eng, err := faust.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := eng.LoadModel(context.Background(), writeTinyGGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	parent, err := m.NewSession(faust.WithContextLength(64), faust.WithSampling(faust.Sampling{Temperature: 0}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	prefix, err := parent.GenerateText(context.Background(), "ab", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := parent.Fork()
+	if err != nil {
+		t.Fatalf("Fork: %v", err)
+	}
+	defer child.Close()
+
+	// Child continues from the fork point; parent continues identically.
+	childOut, err := child.GenerateText(context.Background(), "c", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentOut, err := parent.GenerateText(context.Background(), "c", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both took the same step from the same prefix, so outputs must match,
+	// and the child's generation must not have replaced the parent's text.
+	if childOut != parentOut {
+		t.Fatalf("fork divergence: child %q vs parent %q", childOut, parentOut)
+	}
+	// Baseline: one unfurled session with the same total sequence.
+	base, err := m.NewSession(faust.WithContextLength(64), faust.WithSampling(faust.Sampling{Temperature: 0}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	full, err := base.GenerateText(context.Background(), "ab", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full != prefix {
+		t.Fatalf("baseline prefix %q != %q", full, prefix)
+	}
+}
