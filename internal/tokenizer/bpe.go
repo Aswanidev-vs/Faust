@@ -195,7 +195,10 @@ func (b *BPE) Decode(ids []int) (string, error) {
 		if !ok {
 			return "", fmt.Errorf("%w: token id %d is not in the vocabulary", errInvalid, id)
 		}
-		out.WriteString(tok.Piece)
+	piece := tok.Piece
+	piece = strings.ReplaceAll(piece, "Ġ", " ")
+	piece = strings.ReplaceAll(piece, "Ċ", "\n")
+	out.WriteString(piece)
 	}
 	return out.String(), nil
 }
