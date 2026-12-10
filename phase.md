@@ -250,7 +250,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `5f90cde` | P7 | audio STFT/mel (Gonum FFT) + FFmpeg media boundary |
 | `ecd6665` | P6 | onnxproto bindings + onnxfront lowering + Relu op |
 | `4608e7f` | P8 | Session.Fork prefix sharing (copy-on-write KV) |
-| `PENDING` | P9 | cross-compile CI matrix + SIMD CI job + fuzz soaks + README quick start |
+| `44b1420` | P9 | cross-compile CI matrix + SIMD CI job + fuzz soaks + README quick start |
 
 ---
 
