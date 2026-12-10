@@ -168,13 +168,14 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 ---
 
-## 9. Pending — Phase 7: Audio, image, video
+## 9. Partial — Phase 7: Audio, image, video
 
-- [ ] Audio: STFT, mel spectrograms, FFT (Gonum primary), resampling (FFmpeg CLI or custom windowed-sinc), Whisper-class models.
-- [ ] Image/vision: preprocessing kernels, convolution, ViT, VAE, diffusion components.
+- [x] Audio front-half (`internal/audio`): periodic Hann window, STFT power spectra (Gonum FFT plan reused), HTK mel filterbank + log-mel; differential test vs a naive DFT oracle and a 440 Hz peak-bin test.
+- [x] Media decode via FFmpeg/ffprobe subprocess (`internal/media`): context-bounded probe + f32le PCM decode with a pipe-enforced sample cap; verified against a generated WAV on this host's FFmpeg.
+- [ ] Audio back-half: resampling decision (FFmpeg aresample vs windowed-sinc), Whisper-class encoder wiring.
+- [ ] Image/vision: preprocessing kernels, convolution, ViT, VAE, diffusion components (stdlib decode is B9-viable).
 - [ ] Video: frame processing, temporal attention, 3D convolution, spatial/temporal ops.
-- [ ] Media decode via FFmpeg/ffprobe subprocess (`internal/media`).
-- [ ] Exit criteria: multimodal inference on shared runtime; media decode stays out-of-process.
+- [ ] Exit criteria: multimodal inference on shared runtime; media decode stays out-of-process (decode boundary done).
 
 ---
 
@@ -243,6 +244,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `b440d87` | P3 | public faust API + session decode + kvcache + attention + sampling + B11 harness |
 | `80a24e7` | P4 | SIMD dot tier + Q8_0 fused kernel + parallel MatVec + blocked MatMul + GC config |
 | `6a5a175` | P5 | vkbackend device manager (faust_vulkan) + hw probe wiring |
+| `PENDING` | P7 | audio STFT/mel (Gonum FFT) + FFmpeg media boundary |
 
 ---
 
