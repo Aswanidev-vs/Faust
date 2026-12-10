@@ -146,9 +146,9 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 ---
 
-## 7. Pending — Phase 5: Vulkan backend
+## 7. Partial — Phase 5: Vulkan backend
 
-- [ ] Device manager (bbredesen binding): instance/device enumeration, feature/limit probe.
+- [x] Device manager v1 (`internal/vkbackend`, `faust_vulkan` tag): instance creation, physical-device enumeration, API/driver version reporting, registered into `hw`; `faust devices` reports real GPUs (verified on host: AMD Radeon 1.3.260 + GTX 1650 1.4.357). Feature/limit probe is PoC-verified (`poc/vulkan`) but not yet in vkbackend.
 - [ ] Suballocator (VMA-lite), descriptor pool, pipeline cache, command/queue scheduler.
 - [ ] SPIR-V shaders (Slang/glslc toolchain; glslangValidator available).
 - [ ] GPU kernels: MatMul, quantized MatMul, MatVec, attention, softmax, RMSNorm, RoPE, quant/dequant, convolution, elementwise, fused transformer ops.
@@ -242,6 +242,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `08afbd7` | P2 | ggufx + safetensors + hfconfig + tokenizer + llama adapter + mmapx residency |
 | `b440d87` | P3 | public faust API + session decode + kvcache + attention + sampling + B11 harness |
 | `80a24e7` | P4 | SIMD dot tier + Q8_0 fused kernel + parallel MatVec + blocked MatMul + GC config |
+| `PENDING` | P5 | vkbackend device manager (faust_vulkan) + hw probe wiring |
 
 ---
 

@@ -21,7 +21,13 @@ func main() {
 	case "devices":
 		c := hw.Info()
 		fmt.Printf("CPU: %s/%s, %d logical CPUs\n", c.GOOS, c.GOARCH, c.NumCPU)
-		fmt.Println("Vulkan: see poc/vulkan")
+		if gpus, err := hw.VulkanDevices(); err != nil {
+			fmt.Printf("Vulkan: unavailable (%v)\n", err)
+		} else {
+			for _, g := range gpus {
+				fmt.Printf("Vulkan: %s (api %s, driver %s)\n", g.Name, g.APIVersion, g.DriverVersion)
+			}
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\nusage: faust <version|devices>\n", os.Args[1])
 		os.Exit(2)
