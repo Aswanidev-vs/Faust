@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Faust — pure-Go inference engine</title>
+<meta name="description" content="Faust is a pure-Go inference engine: GGUF/Safetensors/ONNX import, a graph IR, scalar+SIMD CPU kernels, and an optional Vulkan backend.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;800&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="grid" aria-hidden="true"></div>
+
+<header class="top">
+  <a class="brand" href="#top"><span class="mark">F</span> Faust</a>
+  <nav aria-label="Page">
+    <a href="#quickstart">Quick start</a>
+    <a href="#phases">Phases</a>
+    <a href="#docs">Docs</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <p class="eyebrow">Inference engine · Go 1.27 · CPU baseline</p>
+    <h1><span class="huge">FAUST</span></h1>
+    <p class="lede">An independent, Go-primary inference engine: its own tensor
+      engine, graph IR, planner, kernel registry and backends. Not a wrapper
+      around llama.cpp or ONNX Runtime.</p>
+    <div class="hero-actions">
+      <a class="btn primary" href="#quickstart">Quick start</a>
+      <a class="btn" href="#phases">Phase status</a>
+    </div>
+    <dl class="facts">
+      <div><dt>cgo files</dt><dd>0</dd></div>
+      <div><dt>SIMD dot</dt><dd>2.8×</dd></div>
+      <div><dt>SIMD + 4 workers</dt><dd>5.6×</dd></div>
+      <div><dt>test packages</dt><dd>25</dd></div>
+      <div><dt>Vulkan devices</dt><dd>2</dd></div>
+    </dl>
+    <p class="fine">MatVec 1024×1024 on a Ryzen 5 5600H: 2.01 ms scalar → 0.71 ms SIMD → 0.36 ms SIMD+parallel.
+      Measured, not targeted. End-to-end throughput vs llama.cpp is not claimed until B11 archives a run.</p>
+  </section>
+
+  <section id="quickstart" class="block">
+    <div class="block-head">
+      <h2>Quick start</h2>
+      <p>Windows-first; <code>make</code> targets wrap the Cobra CLI.</p>
+    </div>
+    <div class="tabs" data-tabs>
+      <div class="tablist" role="tablist" aria-label="Command examples">
+        <button role="tab" aria-selected="true" aria-controls="panel-build" id="tab-build" data-tab="build">Build</button>
+        <button role="tab" aria-selected="false" aria-controls="panel-run" id="tab-run" data-tab="run">Run</button>
+        <button role="tab" aria-selected="false" aria-controls="panel-tune" id="tab-tune" data-tab="tune">Tune</button>
+        <button role="tab" aria-selected="false" aria-controls="panel-test" id="tab-test" data-tab="test">Test</button>
+      </div>
+      <div class="panel" role="tabpanel" id="panel-build" aria-labelledby="tab-build" data-panel="build">
+        <pre><code>go build ./...            <span class="c"># compile every package (CGO-free)</span>
+make build-cli            <span class="c"># bin/faust.exe + bin/faust-bench.exe</span></code></pre>
+      </div>
+      <div class="panel" role="tabpanel" id="panel-run" aria-labelledby="tab-run" data-panel="run" hidden>
+        <pre><code>faust run model.gguf --prompt "Once upon a time" --max-new 64
+faust run model.gguf --threads 8 --context 4096 --temp 0</code></pre>
+      </div>
+      <div class="panel" role="tabpanel" id="panel-tune" aria-labelledby="tab-tune" data-panel="tune" hidden>
+        <pre><code>faust tune model.gguf     <span class="c"># sizes KV + scratch, prints recommended flags</span>
+faust devices             <span class="c"># CPU + Vulkan devices</span></code></pre>
+      </div>
+      <div class="panel" role="tabpanel" id="panel-test" aria-labelledby="tab-test" data-panel="test" hidden>
+        <pre><code>go test ./...             <span class="c"># all packages</span>
+GOEXPERIMENT=simd go test ./internal/kern/...   <span class="c"># SIMD tier</span></code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="phases" class="block">
+    <div class="block-head">
+      <h2>Phase status</h2>
+      <p>From <code>phase.md</code>. ✅ complete · ◐ partial · ○ pending.</p>
+    </div>
+    <ol class="phases" id="phase-list"></ol>
+  </section>
+
+  <section id="docs" class="block">
+    <div class="block-head">
+      <h2>Docs</h2>
+      <p>Everything in the repository, nothing invented.</p>
+    </div>
+    <ul class="doclinks">
+      <li><a href="../ARCHITECTURE.md">ARCHITECTURE.md</a><span>Blueprint: 20 deliverables, subsystems, decisions</span></li>
+      <li><a href="../phase.md">phase.md</a><span>Phase tracker: what is done and what is open</span></li>
+      <li><a href="../prd.md">prd.md</a><span>Product requirements</span></li>
+      <li><a href="contract.md">docs/contract.md</a><span>Pins, coding rules, build tags, benchmark schema</span></li>
+      <li><a href="PHASE0-GATE.md">docs/PHASE0-GATE.md</a><span>Phase-0 gate decisions (Vulkan, FFT, FFI, GOMLX)</span></li>
+      <li><a href="research/">docs/research/</a><span>R1–R4 verified evidence notes</span></li>
+    </ul>
+  </section>
+</main>
+
+<footer class="foot">
+  <p><span class="mark">F</span> Faust · pure Go · CPU baseline, Vulkan optional</p>
+  <p class="fine">GGUF · Safetensors · ONNX · Windows / Linux / macOS · amd64 / arm64</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
