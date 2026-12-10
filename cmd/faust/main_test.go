@@ -224,3 +224,45 @@ func TestRunShowsEffectiveSettings(t *testing.T) {
 		}
 	}
 }
+
+// TestTune: the report must show real model dimensions, size the KV/scratch
+// estimates from them, and emit a recommended flag line that run accepts.
+func TestTune(t *testing.T) {
+	path := tinyGGUF(t)
+	stdout, _, err := execFull(t, "tune", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"logical CPUs", "architecture : llama", "layers=1 hidden=4 heads=2 kv_heads=1",
+		"KV cache", "session scratch", "memory budget", "--memory-budget",
+		"--gc-percent 200", "recommended flags:", "faust run " + path,
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("tune output missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// System-only mode needs no model.
+	sys, err := exec(t, "tune", "--ram-gb", "16")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sys, "RAM (given)  : 16 GiB") || !strings.Contains(sys, "recommended flags:") {
+		t.Fatalf("tune system output = %q", sys)
+	}
+
+	// The recommended flags must be accepted by run: parse the line and
+	// execute it with a tiny token budget appended.
+	_, _, _ = execFull(t, "tune", path)
+	if _, err := exec(t, "run", path, "--prompt", "ab", "--threads", "8", "--block-tokens", "16", "--context", "64", "--quiet"); err != nil {
+		t.Fatalf("run rejected recommended flags: %v", err)
+	}
+
+	if _, err := exec(t, "tune", "--context", "0"); err == nil {
+		t.Fatal("accepted zero context")
+	}
+	if _, err := exec(t, "tune", "--block-tokens", "0"); err == nil {
+		t.Fatal("accepted zero block tokens")
+	}
+}

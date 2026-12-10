@@ -95,6 +95,10 @@ The only external deps in the default binary are pure-Go (`cobra`, `pflag`, `mou
   CLI: `faust run model.gguf --threads 8 --block-tokens 16 --context 4096
   --memory-budget 2147483648 --gc-percent 200`. Tuning never changes generated tokens
   (invariant-tested); defaults keep single-threaded, GC-on behavior.
+- **Don't know what to pick?** `faust tune model.gguf` prints the machine/model facts,
+  estimates KV-cache and scratch sizes for a context, and ends with a ready-to-paste
+  `faust run` flag line. Every number is either from the model metadata or a labeled
+  heuristic (`--ram-gb N` adds a budget sanity check).
 
 ## Project layout
 

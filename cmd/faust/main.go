@@ -59,7 +59,7 @@ IR, scalar+SIMD CPU kernels, and an optional Vulkan backend.
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newVersionCmd(), newDevicesCmd(), newInspectCmd(), newRunCmd())
+	root.AddCommand(newVersionCmd(), newDevicesCmd(), newInspectCmd(), newRunCmd(), newTuneCmd())
 	return root
 }
 
