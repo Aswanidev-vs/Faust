@@ -260,7 +260,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 2. `ARCHITECTURE.md` §16.2 GOMLX entry added; verify table formatting.
 3. Fuzz soaks ≥10 min/target not yet run (5 s smokes pass); schedule as CI soak jobs in Phase 9.
 4. Offline tiktoken (vendored ranks + `SetBpeLoader`) not implemented; no counting use case in the current milestone.
-5. LFM3-1.7B-QAD-Q4_0.gguf (arch `lfm3`, Q4_0): inspectable, not runnable (no LFM adapter, no quantized session path). Q4_0 fused kernel + adapter are the next steps.
+5. LFM3-1.7B-QAD-Q4_0.gguf (arch `lfm3`, Q4_0): inspectable, not runnable. Discovered facts for the adapter: 24 layers, hidden 2048, 16 heads, per-layer kv-head array (0 = short-conv layer, 4 = attention), key/value len 128, sliding window 256 + pattern array, rope dim 128 (base 1e6, swa 1e4), shortconv l_cache 7, ffn 7680, ctx 262144, vocab 128000, token_embd Q6_K, tied output (no output.weight). Tensor names: blk.N.shortconv.{conv,in_proj,out_proj}, blk.N.attn_{q,k,v,output,gate,q_norm,k_norm}, blk.N.post_{attention,ffw}_norm. Remaining work: quantized session path (Q4_0 kernel exists) + lfm3 adapter.
 6. abrander/gguf zero-copy `Bytes()` is Unix-only; ggufx slices tensor data from `mmapx` instead (Windows-verified). Revisit only if upstream adds a Windows mmap.
 
 ---
