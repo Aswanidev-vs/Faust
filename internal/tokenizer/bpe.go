@@ -2,6 +2,7 @@ package tokenizer
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -13,10 +14,17 @@ type pairKey struct{ left, right int }
 // is merged everywhere it occurs. Iterations are strictly bounded by a
 // quadratic function of the symbol count, so no hostile merge set can spin.
 type BPE struct {
-	vocab        *Vocab
-	ranks        map[pairKey]int
-	mergeResult  map[pairKey]int
-	byteFallback bool
+	vocab          *Vocab
+	ranks          map[pairKey]int
+	mergeResult    map[pairKey]int
+	byteFallback   bool
+	specialByFirst map[byte][]specialToken
+	specialIDs     map[int]struct{}
+}
+
+type specialToken struct {
+	id    int
+	piece string
 }
 
 // The GPT-2 bytes_to_unicode table: printable ASCII/Latin-1 map to
@@ -93,7 +101,30 @@ func NewBPE(v *Vocab, merges [][2]string, byteFallback bool) (*BPE, error) {
 		ranks[key] = i
 		results[key] = merged
 	}
-	return &BPE{vocab: v, ranks: ranks, mergeResult: results, byteFallback: byteFallback}, nil
+	specialByFirst := make(map[byte][]specialToken)
+	specialIDs := make(map[int]struct{})
+	for id := 0; id < len(v.byID); id++ {
+		tok, ok := v.Token(id)
+		if !ok || (tok.Type != 3 && tok.Type != 4) {
+			continue
+		}
+		special := specialToken{id: id, piece: tok.Piece}
+		specialByFirst[tok.Piece[0]] = append(specialByFirst[tok.Piece[0]], special)
+		specialIDs[id] = struct{}{}
+	}
+	for first := range specialByFirst {
+		sort.SliceStable(specialByFirst[first], func(i, j int) bool {
+			return len(specialByFirst[first][i].piece) > len(specialByFirst[first][j].piece)
+		})
+	}
+	return &BPE{
+		vocab:          v,
+		ranks:          ranks,
+		mergeResult:    results,
+		byteFallback:   byteFallback,
+		specialByFirst: specialByFirst,
+		specialIDs:     specialIDs,
+	}, nil
 }
 
 // Encode splits text into vocabulary pieces (UTF-8 runes, or single bytes
@@ -108,6 +139,11 @@ func (b *BPE) Encode(text string) ([]int, error) {
 	}
 	symbols := make([]int, 0, len(text))
 	for i := 0; i < len(text); {
+		if id, size, ok := b.specialAt(text[i:]); ok {
+			symbols = append(symbols, id)
+			i += size
+			continue
+		}
 		_, size := utf8.DecodeRuneInString(text[i:])
 		if size <= 0 {
 			size = 1 // defensive: DecodeRuneInString reports 1 for invalid bytes
@@ -137,6 +173,18 @@ func (b *BPE) Encode(text string) ([]int, error) {
 	return b.encodeBounded(symbols, mergeBound(len(symbols)))
 }
 
+func (b *BPE) specialAt(text string) (id, size int, ok bool) {
+	if b == nil || len(text) == 0 {
+		return 0, 0, false
+	}
+	for _, special := range b.specialByFirst[text[0]] {
+		if strings.HasPrefix(text, special.piece) {
+			return special.id, len(special.piece), true
+		}
+	}
+	return 0, 0, false
+}
+
 // mergeBound is O(n^2) in the number of initial symbols. Each successful
 // merge removes at least one symbol, so the real iteration count is at most
 // n-1; the looser quadratic ceiling is the documented hard bound.
@@ -155,6 +203,12 @@ func (b *BPE) encodeBounded(symbols []int, bound uint64) ([]int, error) {
 		}
 		bestRank, bestAt := maxInt, -1
 		for i := 0; i+1 < len(symbols); i++ {
+			if _, special := b.specialIDs[symbols[i]]; special {
+				continue
+			}
+			if _, special := b.specialIDs[symbols[i+1]]; special {
+				continue
+			}
 			if rank, ok := b.ranks[pairKey{symbols[i], symbols[i+1]}]; ok && rank < bestRank {
 				bestRank, bestAt = rank, i
 			}
@@ -195,10 +249,10 @@ func (b *BPE) Decode(ids []int) (string, error) {
 		if !ok {
 			return "", fmt.Errorf("%w: token id %d is not in the vocabulary", errInvalid, id)
 		}
-	piece := tok.Piece
-	piece = strings.ReplaceAll(piece, "Ġ", " ")
-	piece = strings.ReplaceAll(piece, "Ċ", "\n")
-	out.WriteString(piece)
+		piece := tok.Piece
+		piece = strings.ReplaceAll(piece, "Ġ", " ")
+		piece = strings.ReplaceAll(piece, "Ċ", "\n")
+		out.WriteString(piece)
 	}
 	return out.String(), nil
 }

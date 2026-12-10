@@ -130,6 +130,35 @@ func TestBPEByteFallback(t *testing.T) {
 	}
 }
 
+func TestBPESpecialTokensAreAtomic(t *testing.T) {
+	v, err := NewVocab([]Token{
+		{ID: 0, Piece: "a"},
+		{ID: 1, Piece: "b"},
+		{ID: 2, Piece: "<|im_start|>", Type: 3},
+		{ID: 3, Piece: "<think>", Type: 4},
+	})
+	if err != nil {
+		t.Fatalf("NewVocab: %v", err)
+	}
+	b, err := NewBPE(v, nil, true)
+	if err != nil {
+		t.Fatalf("NewBPE: %v", err)
+	}
+	ids, err := b.Encode("a<|im_start|><think>b")
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	want := []int{0, 2, 3, 1}
+	if len(ids) != len(want) {
+		t.Fatalf("Encode IDs = %v, want %v", ids, want)
+	}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("Encode IDs = %v, want %v", ids, want)
+		}
+	}
+}
+
 func TestBPEBoundAndConstructorErrors(t *testing.T) {
 	v := bpeTestVocab()
 	b, err := NewBPE(v, [][2]string{{"a", "b"}}, false)

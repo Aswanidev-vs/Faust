@@ -28,6 +28,7 @@ type hfModel struct {
 type hfAddedToken struct {
 	ID      int    `json:"id"`
 	Content string `json:"content"`
+	Special bool   `json:"special"`
 }
 
 // fromHFJSON reads the inference-relevant subset of tokenizer.json: the model
@@ -86,7 +87,11 @@ func fromHFJSON(data []byte, maxBytes int) (*Vocab, error) {
 			continue // HF files legitimately repeat base tokens in added_tokens
 		}
 		byID[at.ID] = at.Content
-		tokens = append(tokens, Token{ID: at.ID, Piece: at.Content})
+		tokenType := 0
+		if at.Special {
+			tokenType = 3
+		}
+		tokens = append(tokens, Token{ID: at.ID, Piece: at.Content, Type: tokenType})
 	}
 
 	v, err := NewVocab(tokens)

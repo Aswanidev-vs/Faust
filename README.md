@@ -75,19 +75,21 @@ The only external deps in the default binary are pure-Go (`cobra`, `pflag`, `mou
 
 ## Prompting
 
-Faust runs the model on raw text. For chat models such as LFM3, wrap your input in the
-model's chat template (see the tokenizer's `tokenizer.chat_template`) before passing it
-to `--prompt` or `Session.Generate`. A minimal LFM3 user turn looks like:
+The library API runs models on raw text. For chat models such as LFM3, callers using
+`Session.Generate` must wrap input in the model's chat template. The CLI detects LFM3 and
+applies the single-turn ChatML template automatically; an explicit template is preserved.
+A minimal LFM3 user turn looks like:
 
 ```text
-<|startoftext|>user
-Hello
-<|assistant<|channel|>think
+<|startoftext|><|im_start|>user
+Hello<|im_end|>
+<|im_start|>assistant
+<think>
 ```
 
-Use `--think=false` to disable reasoning (emits an empty thinking block) and `--verbose`
-to print diagnostics. Sampling flags (`--temp`, `--top-k`, `--top-p`, `--seed`) control
-generation as usual.
+Omit `--prompt` in a terminal to enter one line after the `> ` prompt. Use `--think=false`
+to disable reasoning (emits an empty thinking block) and `--verbose` to print diagnostics.
+Sampling flags (`--temp`, `--top-k`, `--top-p`, `--seed`) control generation as usual.
 
 - **Memory:** GC stays on; a soft `SetMemoryLimit` (plus `GOGC=200` when a budget is set)
   bounds the heap. Weights are mmap'd (outside the heap limit, bounded by Faust itself),

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -85,7 +86,7 @@ func TestVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(out, "faust ") || !strings.Contains(out, "windows/amd64") {
+	if !strings.HasPrefix(out, "faust ") || !strings.Contains(out, runtime.GOOS+"/"+runtime.GOARCH) {
 		t.Fatalf("version output = %q", out)
 	}
 }
@@ -264,6 +265,35 @@ func TestTune(t *testing.T) {
 	}
 	if _, err := exec(t, "tune", "--block-tokens", "0"); err == nil {
 		t.Fatal("accepted zero block tokens")
+	}
+}
+
+func TestInteractivePrompt(t *testing.T) {
+	var out bytes.Buffer
+	prompt, err := readPrompt(strings.NewReader("ab\n"), &out, true)
+	if err != nil {
+		t.Fatalf("read interactive prompt: %v", err)
+	}
+	if prompt != "ab" || out.String() != "> " {
+		t.Fatalf("prompt=%q marker=%q, want prompt %q and marker %q", prompt, out.String(), "ab", "> ")
+	}
+	if _, err := readPrompt(strings.NewReader("\n"), &out, false); err == nil {
+		t.Fatal("empty interactive prompt was accepted")
+	}
+}
+
+func TestLFM3Prompt(t *testing.T) {
+	if got, want := preparePrompt("lfm3", "Where is it?", true),
+		"<|startoftext|><|im_start|>user\nWhere is it?<|im_end|>\n<|im_start|>assistant\n<think>"; got != want {
+		t.Fatalf("thinking prompt = %q, want %q", got, want)
+	}
+	if got, want := preparePrompt("lfm3", "Where is it?", false),
+		"<|startoftext|><|im_start|>user\nWhere is it?<|im_end|>\n<|im_start|>assistant\n<think></think>"; got != want {
+		t.Fatalf("non-thinking prompt = %q, want %q", got, want)
+	}
+	raw := "<|startoftext|><|im_start|>user\nraw"
+	if got := preparePrompt("lfm3", raw, false); got != raw {
+		t.Fatalf("explicit template was changed: %q", got)
 	}
 }
 

@@ -29,6 +29,23 @@ func TestFromHFJSONBPE(t *testing.T) {
 	if len(v.merges) != 1 || v.merges[0] != [2]string{"a", "b"} {
 		t.Fatalf("merges = %v", v.merges)
 	}
+	b, err := NewBPE(v, nil, true)
+	if err != nil {
+		t.Fatalf("NewBPE: %v", err)
+	}
+	ids, err := b.Encode("a<|end|>b")
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	want := []int{0, 3, 1}
+	if len(ids) != len(want) {
+		t.Fatalf("Encode IDs = %v, want %v", ids, want)
+	}
+	for i := range want {
+		if ids[i] != want[i] {
+			t.Fatalf("Encode IDs = %v, want %v", ids, want)
+		}
+	}
 }
 
 func TestFromHFJSONMergesAsStringAndWordPiece(t *testing.T) {

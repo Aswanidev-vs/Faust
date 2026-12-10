@@ -4,14 +4,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"faust"
@@ -26,7 +29,7 @@ import (
 )
 
 // version is overridden at build time via -ldflags "-X main.version=...".
-var version = "v0.2.0"
+var version = "v0.2.1"
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
@@ -133,6 +136,80 @@ func sniffPath(path string) (format.Kind, error) {
 	return format.Sniff(head[:n]), nil
 }
 
+func modelArchitecture(path string) (string, error) {
+	kind, err := sniffPath(path)
+	if err != nil {
+		return "", err
+	}
+	switch kind {
+	case format.GGUF:
+		g, err := ggufx.Open(path, ggufx.Limits{})
+		if err != nil {
+			return "", err
+		}
+		defer g.Close()
+		return g.Arch(), nil
+	case format.Safetensors:
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "config.json"))
+		if err != nil {
+			return "", err
+		}
+		cfg, err := hfconfig.Load(data)
+		if err != nil {
+			return "", err
+		}
+		return cfg.ModelType, nil
+	default:
+		return "", nil
+	}
+}
+
+func lfm3Prompt(prompt string, think bool) string {
+	thinking := "<think>"
+	if !think {
+		thinking = "<think></think>"
+	}
+	return "<|startoftext|><|im_start|>user\n" + prompt +
+		"<|im_end|>\n<|im_start|>assistant\n" + thinking
+}
+
+func preparePrompt(arch, prompt string, think bool) string {
+	if arch != "lfm3" || strings.Contains(prompt, "<|im_start|>") {
+		return prompt
+	}
+	return lfm3Prompt(prompt, think)
+}
+
+func terminalInput(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+func readPrompt(in io.Reader, out io.Writer, showMarker bool) (string, error) {
+	if showMarker {
+		if _, err := fmt.Fprint(out, "> "); err != nil {
+			return "", err
+		}
+	}
+	line, err := bufio.NewReader(in).ReadString('\n')
+	line = strings.TrimSuffix(line, "\n")
+	line = strings.TrimSuffix(line, "\r")
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	if strings.TrimSpace(line) == "" {
+		if errors.Is(err, io.EOF) {
+			return "", io.EOF
+		}
+		return "", fmt.Errorf("prompt cannot be empty")
+	}
+	return line, nil
+}
+
 func newInspectCmd() *cobra.Command {
 	var showNames bool
 	cmd := &cobra.Command{
@@ -211,6 +288,10 @@ func newRunCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
+			arch, err := modelArchitecture(args[0])
+			if err != nil {
+				return err
+			}
 			// Ctrl-C cancels generation between kernel steps.
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
@@ -271,8 +352,22 @@ func newRunCmd() *cobra.Command {
 			}
 
 			genPrompt := prompt
+			if !cmd.Flags().Changed("prompt") {
+				interactive := terminalInput(cmd.InOrStdin())
+				input, readErr := readPrompt(cmd.InOrStdin(), out, interactive)
+				if readErr == nil {
+					genPrompt = input
+				} else if !errors.Is(readErr, io.EOF) {
+					return fmt.Errorf("read prompt: %w", readErr)
+				} else if interactive {
+					return fmt.Errorf("read prompt: no prompt provided")
+				} else {
+					genPrompt = "Hello"
+				}
+			}
+			genPrompt = preparePrompt(arch, genPrompt, think)
 			if verbose {
-				fmt.Fprintf(cmd.ErrOrStderr(), "faust: think=%v verbose=%v prompt=%q\n", think, verbose, prompt)
+				fmt.Fprintf(cmd.ErrOrStderr(), "faust: architecture=%s think=%v verbose=%v prompt=%q\n", arch, think, verbose, genPrompt)
 			}
 
 			inTokens, err := s.CountTokens(genPrompt)
@@ -303,7 +398,9 @@ func newRunCmd() *cobra.Command {
 					if count > 1 && elapsed > 0 {
 						tps = float64(count-1) / elapsed.Seconds()
 					}
-					fmt.Fprintf(errOut, "\r  ttft=%s tokens=%d tok/s=%.1f",
+					// \x1b[K clears the rest of the line: without it, a shorter
+					// update leaves the previous line's tail on screen.
+					fmt.Fprintf(errOut, "\r\x1b[K  ttft=%s tokens=%d tok/s=%.1f",
 						first.Sub(start).Round(time.Millisecond), count, tps)
 				}
 				if maxNew > 0 && count >= maxNew {
@@ -329,7 +426,7 @@ func newRunCmd() *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVarP(&prompt, "prompt", "p", "Hello", "prompt text")
+	cmd.Flags().StringVarP(&prompt, "prompt", "p", "", "prompt text (omit to read one line after `> ` in a terminal)")
 	cmd.Flags().IntVar(&maxNew, "max-new", 32, "maximum tokens to generate (0 = until context is full)")
 	cmd.Flags().IntVar(&ctxLen, "context", 512, "session context length (prompt + generated)")
 	cmd.Flags().Float64Var(&sampling.Temperature, "temp", 0.8, "sampling temperature (0 = greedy)")
