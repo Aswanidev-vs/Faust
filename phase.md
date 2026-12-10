@@ -241,7 +241,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `ff6b517` | P1 | scalar kernels + registry + exec + plan + hw Vulkan facade + CI gate |
 | `08afbd7` | P2 | ggufx + safetensors + hfconfig + tokenizer + llama adapter + mmapx residency |
 | `b440d87` | P3 | public faust API + session decode + kvcache + attention + sampling + B11 harness |
-| `PENDING` | P4 | SIMD dot tier + Q8_0 fused kernel + parallel MatVec + blocked MatMul + GC config |
+| `80a24e7` | P4 | SIMD dot tier + Q8_0 fused kernel + parallel MatVec + blocked MatMul + GC config |
 
 ---
 
