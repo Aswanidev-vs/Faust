@@ -653,6 +653,7 @@ Consolidated from R1–R4 §4D tables. **Every license, version, and date below 
 | `SetGCPercent(-1)` hot-path hacks; finalizers | GC/lifetime | Unbounded growth risk; deprecated guidance → `AddCleanup` (R4 §8) |
 | `sync.Pool` for tensors | Pooling | Silent eviction + unbounded retention (R4 §7.2) |
 | Gomplerate | Resampling | Stateless, spline-only, no anti-aliasing, drops tail (source-verified, R4 §4.1) |
+| GoMLX (`gomlx/gomlx` v0.28.11, Apache-2.0) | Tensor/FFT runtime | **Investigated 2026-12-10 (Context7 + gh): excellent library, wrong role.** Pure-Go backend w/ Go 1.27 SIMD + FFT ops exist, ruthlessly maintained — but Faust's mandate is an *independent* tensor engine/IR/kernel stack (PRD §1, §5); adopting GoMLX as runtime = the wrapper the PRD forbids, its GGML claim lives in its CUDA backend (Faust targets Vulkan), and its dep tree (XLA/CUDA/ONNX) dwarfs Gonum. **Kept as optional second test-oracle + SIMD-pattern reference only**; Gonum remains primary oracle/FFT (§12.1, B6-confirmed) |
 | Direct `internal/cpu` import | Detection | Stdlib-internal; not importable (R1 §2) |
 
 ### 16.3 Custom components required (summary — specs §18)
