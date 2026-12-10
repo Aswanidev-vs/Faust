@@ -290,3 +290,41 @@ func TestSessionValidationAndCancel(t *testing.T) {
 		t.Fatalf("after Reset: %v", err)
 	}
 }
+
+// TestTuningPreservesOutput: threads and KV block size trade memory/speed
+// only; the generated tokens must be identical to the default configuration.
+func TestTuningPreservesOutput(t *testing.T) {
+	store, _ := tinyStore()
+	m, err := session.LoadModel(tinyCfg(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(opts ...session.Option) []int {
+		s, err := session.NewSession(m, nil, session.Sampling{}, 64, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		ids, err := s.GenerateIDs(context.Background(), []int{1, 2}, 4, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	base := run()
+	tuned := run(session.WithThreads(2), session.WithKVBlockTokens(2))
+	if len(base) != len(tuned) {
+		t.Fatalf("tuned generated %d tokens, default %d", len(tuned), len(base))
+	}
+	for i := range base {
+		if base[i] != tuned[i] {
+			t.Fatalf("token %d differs: tuned %d vs default %d", i, tuned[i], base[i])
+		}
+	}
+	if _, err := session.NewSession(m, nil, session.Sampling{}, 8, session.WithThreads(0)); err == nil {
+		t.Fatal("accepted zero threads")
+	}
+	if _, err := session.NewSession(m, nil, session.Sampling{}, 8, session.WithKVBlockTokens(0)); err == nil {
+		t.Fatal("accepted zero KV block tokens")
+	}
+}

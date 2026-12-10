@@ -26,6 +26,7 @@ type Session struct {
 	kv       *kvcache.Cache
 	pos      int
 	closed   bool
+	threads  int
 
 	args   [3][]float32
 	x      []float32
@@ -50,42 +51,86 @@ type Session struct {
 	probs  []float32
 }
 
+// Option tunes a Session at construction. Tuning must never change the
+// generated tokens: it only trades memory against speed (asserted by tests
+// comparing tuned and default greedy output).
+type Option func(*options) error
+
+type options struct {
+	threads     int // >1 enables parallel MatVec rows
+	blockTokens int // KV cache block size (0 = kvcache default)
+}
+
+// WithThreads sets the worker count for wide MatVec ops. 1 keeps the
+// single-threaded path (the default: per-call goroutines allocate).
+func WithThreads(n int) Option {
+	return func(o *options) error {
+		if n <= 0 {
+			return fmt.Errorf("session: threads must be positive, got %d", n)
+		}
+		o.threads = n
+		return nil
+	}
+}
+
+// WithKVBlockTokens sets the KV cache block size: smaller blocks waste less
+// memory on short sequences, larger blocks mean fewer blocks per prefix.
+func WithKVBlockTokens(n int) Option {
+	return func(o *options) error {
+		if n <= 0 {
+			return fmt.Errorf("session: KV block tokens must be positive, got %d", n)
+		}
+		o.blockTokens = n
+		return nil
+	}
+}
+
 // NewSession prepares decode state for m. bpe may be nil when only token ids
 // are generated (GenerateIDs); text generation requires it. ctxLen <= 0
-// selects DefaultContextLen.
-func NewSession(m *Model, bpe *tokenizer.BPE, sampling Sampling, ctxLen int) (*Session, error) {
+// selects DefaultContextLen. Options tune memory/speed, never results.
+func NewSession(m *Model, bpe *tokenizer.BPE, sampling Sampling, ctxLen int, opts ...Option) (*Session, error) {
 	if m == nil {
 		return nil, fmt.Errorf("session: nil model")
 	}
 	if ctxLen <= 0 {
 		ctxLen = DefaultContextLen
 	}
-	kv, err := kvcache.New(len(m.layers), m.kvHeads, m.headDim, ctxLen, 0)
+	var o options
+	for i, opt := range opts {
+		if opt == nil {
+			return nil, fmt.Errorf("session: option %d is nil", i)
+		}
+		if err := opt(&o); err != nil {
+			return nil, err
+		}
+	}
+	kv, err := kvcache.New(len(m.layers), m.kvHeads, m.headDim, ctxLen, o.blockTokens)
 	if err != nil {
 		return nil, err
 	}
 	kvWidth := m.kvHeads * m.headDim
 	s := &Session{
 		m: m, bpe: bpe, sampling: sampling, ctxLen: ctxLen, kv: kv,
-		rng:    rand.New(rand.NewSource(sampling.Seed)),
-		x:      make([]float32, m.hidden),
-		h:      make([]float32, m.hidden),
-		q:      make([]float32, m.hidden),
-		k:      make([]float32, kvWidth),
-		v:      make([]float32, kvWidth),
-		attn:   make([]float32, m.hidden),
-		aux:    make([]float32, max(m.hidden, m.inter)),
-		gate:   make([]float32, m.inter),
-		up:     make([]float32, m.inter),
-		mid:    make([]float32, m.inter),
-		tmp:    make([]float32, m.inter),
-		cosT:   make([]float32, m.hidden),
-		sinT:   make([]float32, m.hidden),
-		scores: make([]float32, ctxLen),
-		kScr:   make([]float32, kvWidth*ctxLen),
-		vScr:   make([]float32, kvWidth*ctxLen),
-		logits: make([]float32, m.vocab),
-		probs:  make([]float32, m.vocab),
+		rng:     rand.New(rand.NewSource(sampling.Seed)),
+		threads: max(o.threads, 1),
+		x:       make([]float32, m.hidden),
+		h:       make([]float32, m.hidden),
+		q:       make([]float32, m.hidden),
+		k:       make([]float32, kvWidth),
+		v:       make([]float32, kvWidth),
+		attn:    make([]float32, m.hidden),
+		aux:     make([]float32, max(m.hidden, m.inter)),
+		gate:    make([]float32, m.inter),
+		up:      make([]float32, m.inter),
+		mid:     make([]float32, m.inter),
+		tmp:     make([]float32, m.inter),
+		cosT:    make([]float32, m.hidden),
+		sinT:    make([]float32, m.hidden),
+		scores:  make([]float32, ctxLen),
+		kScr:    make([]float32, kvWidth*ctxLen),
+		vScr:    make([]float32, kvWidth*ctxLen),
+		logits:  make([]float32, m.vocab),
+		probs:   make([]float32, m.vocab),
 	}
 	return s, nil
 }
@@ -104,7 +149,7 @@ func (s *Session) Fork() (*Session, error) {
 	if s.closed {
 		return nil, fmt.Errorf("session: closed")
 	}
-	child, err := NewSession(s.m, s.bpe, s.sampling, s.ctxLen)
+	child, err := NewSession(s.m, s.bpe, s.sampling, s.ctxLen, WithThreads(s.threads))
 	if err != nil {
 		return nil, err
 	}
@@ -258,18 +303,14 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 		if err := kern.ScalarRMSNorm(s.h, s.args[:2], kern.Attrs{Cols: m.hidden, Eps: m.eps}); err != nil {
 			return nil, fmt.Errorf("session: layer %d rmsnorm: %w", li, err)
 		}
-		mv := func(dst, w, in []float32, rows int) error {
-			s.args[0], s.args[1] = w, in
-			return kern.ScalarMatVec(dst, s.args[:2], kern.Attrs{Rows: rows, Cols: m.hidden})
-		}
 		kvRows := m.kvHeads * m.headDim
-		if err := mv(s.q, lw.q, s.h, m.hidden); err != nil {
+		if err := s.matvec(s.q, lw.q, s.h, m.hidden, m.hidden); err != nil {
 			return nil, fmt.Errorf("session: layer %d q: %w", li, err)
 		}
-		if err := mv(s.k, lw.k, s.h, kvRows); err != nil {
+		if err := s.matvec(s.k, lw.k, s.h, kvRows, m.hidden); err != nil {
 			return nil, fmt.Errorf("session: layer %d k: %w", li, err)
 		}
-		if err := mv(s.v, lw.v, s.h, kvRows); err != nil {
+		if err := s.matvec(s.v, lw.v, s.h, kvRows, m.hidden); err != nil {
 			return nil, fmt.Errorf("session: layer %d v: %w", li, err)
 		}
 		// RoPE over Q/K (interleaved pairs; cos/sin repeat per head).
@@ -299,7 +340,7 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 			return nil, fmt.Errorf("session: layer %d attention: %w", li, err)
 		}
 		s.args[0], s.args[1] = lw.o, s.attn
-		if err := kern.ScalarMatVec(s.aux[:m.hidden], s.args[:2], kern.Attrs{Rows: m.hidden, Cols: m.hidden}); err != nil {
+		if err := s.matvec(s.aux[:m.hidden], lw.o, s.attn, m.hidden, m.hidden); err != nil {
 			return nil, fmt.Errorf("session: layer %d o: %w", li, err)
 		}
 		s.args[0], s.args[1] = s.x, s.aux[:m.hidden]
@@ -311,10 +352,10 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 		if err := kern.ScalarRMSNorm(s.h, s.args[:2], kern.Attrs{Cols: m.hidden, Eps: m.eps}); err != nil {
 			return nil, fmt.Errorf("session: layer %d ffn rmsnorm: %w", li, err)
 		}
-		if err := mv(s.gate, lw.gate, s.h, m.inter); err != nil {
+		if err := s.matvec(s.gate, lw.gate, s.h, m.inter, m.hidden); err != nil {
 			return nil, fmt.Errorf("session: layer %d gate: %w", li, err)
 		}
-		if err := mv(s.up, lw.up, s.h, m.inter); err != nil {
+		if err := s.matvec(s.up, lw.up, s.h, m.inter, m.hidden); err != nil {
 			return nil, fmt.Errorf("session: layer %d up: %w", li, err)
 		}
 		s.args[0] = s.gate
@@ -326,7 +367,7 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 			return nil, fmt.Errorf("session: layer %d mul: %w", li, err)
 		}
 		s.args[0], s.args[1] = lw.down, s.mid
-		if err := kern.ScalarMatVec(s.aux[:m.hidden], s.args[:2], kern.Attrs{Rows: m.hidden, Cols: m.inter}); err != nil {
+		if err := s.matvec(s.aux[:m.hidden], lw.down, s.mid, m.hidden, m.inter); err != nil {
 			return nil, fmt.Errorf("session: layer %d down: %w", li, err)
 		}
 		s.args[0], s.args[1] = s.x, s.aux[:m.hidden]
@@ -343,7 +384,7 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 		head = m.emb
 	}
 	s.args[0], s.args[1] = head, s.h
-	if err := kern.ScalarMatVec(s.logits, s.args[:2], kern.Attrs{Rows: m.vocab, Cols: m.hidden}); err != nil {
+	if err := s.matvec(s.logits, head, s.h, m.vocab, m.hidden); err != nil {
 		return nil, fmt.Errorf("session: lm head: %w", err)
 	}
 	s.pos++
@@ -390,4 +431,15 @@ func (s *Session) kvCosSin() ([]float32, []float32) {
 		}
 	}
 	return s.cosK, s.sinK
+}
+
+// matvec runs one matrix-vector product, splitting rows across workers when
+// the session was tuned for parallelism. The result is bit-identical either
+// way up to the kernel's documented float reordering.
+func (s *Session) matvec(dst, w, in []float32, rows, cols int) error {
+	s.args[0], s.args[1] = w, in
+	if s.threads > 1 {
+		return kern.MatVecParallel(dst, w, in, rows, cols, s.threads)
+	}
+	return kern.MatVecDot(dst, s.args[:2], kern.Attrs{Rows: rows, Cols: cols})
 }

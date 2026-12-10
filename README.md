@@ -86,9 +86,15 @@ The only external deps in the default binary are pure-Go (`cobra`, `pflag`, `mou
   2.01 ms → SIMD dot 0.71 ms (2.8×) → SIMD+4-worker 0.36 ms (5.6×). No end-to-end claim is
   made until the B11 harness archives a Faust-vs-llama.cpp run (see `phase.md`).
 - **Goroutines:** the engine has exactly one spawn site (parallel MatVec row split), and
-  every worker is joined before return; a regression test asserts the goroutine count
-  settles. Sessions are not goroutine-safe by design: one `Session` per goroutine, shared
-  read-only `Model`.
+  every worker is joined before return; goleak runs in the kernel package's `TestMain`, so
+  any leak fails the suite. Sessions are not goroutine-safe by design: one `Session` per
+  goroutine, shared read-only `Model`.
+- **Runtime tuning (llama.cpp-style knobs):** allocation and execution can be tailored per
+  deployment. Library: `faust.WithMemoryBudget(bytes)`, `faust.WithGCPercent(p)`,
+  `faust.WithContextLength(n)`, `faust.WithThreads(n)`, `faust.WithKVBlockTokens(n)`.
+  CLI: `faust run model.gguf --threads 8 --block-tokens 16 --context 4096
+  --memory-budget 2147483648 --gc-percent 200`. Tuning never changes generated tokens
+  (invariant-tested); defaults keep single-threaded, GC-on behavior.
 
 ## Project layout
 

@@ -156,3 +156,20 @@ func TestUnknownCommand(t *testing.T) {
 		t.Fatal("unknown command accepted")
 	}
 }
+
+// TestRunTuningFlags: allocation/thread knobs must not change generated text.
+func TestRunTuningFlags(t *testing.T) {
+	path := tinyGGUF(t)
+	base, err := exec(t, "run", path, "--prompt", "ab", "--max-new", "3", "--temp", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tuned, err := exec(t, "run", path, "--prompt", "ab", "--max-new", "3", "--temp", "0",
+		"--threads", "2", "--block-tokens", "2", "--memory-budget", "1073741824", "--gc-percent", "150")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tuned != base {
+		t.Fatalf("tuned run %q != default %q", tuned, base)
+	}
+}

@@ -71,6 +71,7 @@ type engineOptions struct {
 	backend   Backend
 	budget    int64
 	hasBudget bool
+	gcPercent int // 0 = default policy (200 with a budget, otherwise untouched)
 }
 
 // Option configures Open.
@@ -96,6 +97,18 @@ func WithMemoryBudget(bytes int64) Option {
 			return fmt.Errorf("faust: memory budget must be positive, got %d", bytes)
 		}
 		o.budget, o.hasBudget = bytes, true
+		return nil
+	}
+}
+
+// WithGCPercent overrides the heap growth target. The GC always stays on:
+// non-positive values are rejected (ARCH §8 never disables the GC).
+func WithGCPercent(p int) Option {
+	return func(o *engineOptions) error {
+		if p <= 0 {
+			return fmt.Errorf("faust: GC percent must be positive, got %d", p)
+		}
+		o.gcPercent = p
 		return nil
 	}
 }
@@ -126,8 +139,13 @@ func Open(opts ...Option) (*Engine, error) {
 		// Phase-0 B8: with a memory limit always set, GOGC 200 cut GC time
 		// roughly in half versus the default 100 while the limit kept the
 		// process safe under pressure (ARCH §8 point 1). GC stays on.
-		debug.SetGCPercent(200)
 		debug.SetMemoryLimit(o.budget)
+	}
+	switch {
+	case o.gcPercent > 0:
+		debug.SetGCPercent(o.gcPercent)
+	case o.hasBudget:
+		debug.SetGCPercent(200)
 	}
 	return &Engine{opts: o}, nil
 }
@@ -395,12 +413,19 @@ func (m *Model) NewSession(opts ...SessionOption) (*Session, error) {
 			return nil, err
 		}
 	}
+	var sopts []session.Option
+	if o.threads > 0 {
+		sopts = append(sopts, session.WithThreads(o.threads))
+	}
+	if o.blockTokens > 0 {
+		sopts = append(sopts, session.WithKVBlockTokens(o.blockTokens))
+	}
 	s, err := session.NewSession(m.sm, m.bpe, session.Sampling{
 		Temperature: o.sampling.Temperature,
 		TopK:        o.sampling.TopK,
 		TopP:        o.sampling.TopP,
 		Seed:        o.sampling.Seed,
-	}, o.ctxLen)
+	}, o.ctxLen, sopts...)
 	if err != nil {
 		return nil, err
 	}
@@ -410,8 +435,10 @@ func (m *Model) NewSession(opts ...SessionOption) (*Session, error) {
 // --- Session ---
 
 type sessionOptions struct {
-	ctxLen   int
-	sampling Sampling
+	ctxLen      int
+	sampling    Sampling
+	threads     int
+	blockTokens int
 }
 
 // SessionOption configures NewSession.
@@ -435,6 +462,30 @@ func WithSampling(s Sampling) SessionOption {
 			return fmt.Errorf("faust: invalid sampling %+v", s)
 		}
 		o.sampling = s
+		return nil
+	}
+}
+
+// WithThreads sets decode worker count (>1 splits wide MatVec rows across
+// goroutines). Tuning changes speed and memory only, never generated tokens.
+func WithThreads(n int) SessionOption {
+	return func(o *sessionOptions) error {
+		if n <= 0 {
+			return fmt.Errorf("faust: threads must be positive, got %d", n)
+		}
+		o.threads = n
+		return nil
+	}
+}
+
+// WithKVBlockTokens sets the KV-cache block size: small blocks waste less on
+// short sequences, large blocks mean fewer blocks per shared prefix.
+func WithKVBlockTokens(n int) SessionOption {
+	return func(o *sessionOptions) error {
+		if n <= 0 {
+			return fmt.Errorf("faust: KV block tokens must be positive, got %d", n)
+		}
+		o.blockTokens = n
 		return nil
 	}
 }
