@@ -123,6 +123,10 @@ func Open(opts ...Option) (*Engine, error) {
 		}
 	}
 	if o.hasBudget {
+		// Phase-0 B8: with a memory limit always set, GOGC 200 cut GC time
+		// roughly in half versus the default 100 while the limit kept the
+		// process safe under pressure (ARCH §8 point 1). GC stays on.
+		debug.SetGCPercent(200)
 		debug.SetMemoryLimit(o.budget)
 	}
 	return &Engine{opts: o}, nil

@@ -133,15 +133,16 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 ---
 
-## 6. Pending — Phase 4: CPU performance optimization
+## 6. Partial — Phase 4: CPU performance optimization
 
-- [ ] SIMD tiers (portable + archsimd) in `internal/kern` with build tags.
-- [ ] Fused quant MatVec/dot (Q8_0/Q4_0/Q4_1/Q5_0/Q5_1/Q4_K/Q5_K/Q6_K).
-- [ ] Cache-aware blocking, multithreaded CPU execution with per-worker scratch.
-- [ ] GC config finalized from B8 (GOGC 200 + SetMemoryLimit).
-- [ ] archsimd Int8x32 for Q8_0 (Phase-0 finding).
-- [ ] FFI decision: purego vs CGO per kernel via B3-style measurement.
-- [ ] Exit criteria: SIMD tier correctness vs scalar oracle; quant kernels beat dequantize-then-Gonum on allocation counters; 0 hot-path allocs/token.
+- [x] Portable SIMD tier (`dot_simd.go`, `//go:build goexperiment.simd`) with runtime dispatch; scalar stays the oracle. Measured MatVec 1024²: scalar 2.01 ms → SIMD dot 0.71 ms (2.8×).
+- [x] Fused Q8_0 MatVec (`internal/quant`): 0 allocs, differential-tested vs dequantize-then-scalar; block registry + layout validation. Other GGML types still pending.
+- [x] Cache-aware k-blocked MatMul (`MatMulBlocked`, 256³ = 13.3 ms) and multithreaded MatVec (`MatVecParallel`, 4 workers 0.58 ms vs 2.01 ms scalar = 3.5×; SIMD+parallel 0.36 ms = 5.6×). Parallel path allocates 9 objects/call (per-call goroutines) → explicit API, not the default.
+- [x] GC config from B8 applied in `faust.Open` when a budget is set: `SetGCPercent(200)` + `SetMemoryLimit` (GC always on).
+- [ ] archsimd Int8x32 for Q8_0 (portable simd lacks int8 widening MAC; Phase-0 finding) and remaining quant types (Q4_0…Q6_K).
+- [ ] Per-worker scratch pool to make multithreaded execution allocation-free, then adopt it in the runtime behind a measured threshold.
+- [ ] FFI decision: B3 measured scalar wins at n=32 and C wins at n=4096 (phase.md §1.3); no row-granularity ≥2× CGO proof yet → stay pure-Go, revisit with fused kernels.
+- [ ] Exit criteria: SIMD tier correctness vs scalar oracle ✅ (differential tests in both builds); quant kernels beat dequantize-then-Gonum on allocation counters ✅ (Q8_0: 0 allocs vs dequant temp); 0 hot-path allocs/token ⏳ (parallel path pending pool).
 
 ---
 
@@ -240,6 +241,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `ff6b517` | P1 | scalar kernels + registry + exec + plan + hw Vulkan facade + CI gate |
 | `08afbd7` | P2 | ggufx + safetensors + hfconfig + tokenizer + llama adapter + mmapx residency |
 | `b440d87` | P3 | public faust API + session decode + kvcache + attention + sampling + B11 harness |
+| `PENDING` | P4 | SIMD dot tier + Q8_0 fused kernel + parallel MatVec + blocked MatMul + GC config |
 
 ---
 

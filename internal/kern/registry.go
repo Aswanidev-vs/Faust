@@ -58,4 +58,19 @@ func init() {
 			panic(err)
 		}
 	}
+	// Phase 4: MatVec runs on the dot tier (scalar by default, SIMD under
+	// GOEXPERIMENT=simd). ScalarMatVec stays exported as the oracle every
+	// tier is differential-tested against, so this swap does not weaken the
+	// oracle-first rule (docs/contract.md §3 rule 2).
+	installTier(ir.OpMatVec, MatVecDot)
+}
+
+// installTier replaces an op's kernel with a faster tier. It is unexported
+// and used only by this package's own tier installers: external code cannot
+// silently displace the scalar oracle through Register.
+func installTier(op ir.OpID, fn KernelFunc) {
+	if fn == nil {
+		panic("kern: installTier: nil kernel for op " + string(op))
+	}
+	registry[op] = fn
 }
