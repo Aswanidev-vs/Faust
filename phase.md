@@ -244,7 +244,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `b440d87` | P3 | public faust API + session decode + kvcache + attention + sampling + B11 harness |
 | `80a24e7` | P4 | SIMD dot tier + Q8_0 fused kernel + parallel MatVec + blocked MatMul + GC config |
 | `6a5a175` | P5 | vkbackend device manager (faust_vulkan) + hw probe wiring |
-| `PENDING` | P7 | audio STFT/mel (Gonum FFT) + FFmpeg media boundary |
+| `5f90cde` | P7 | audio STFT/mel (Gonum FFT) + FFmpeg media boundary |
 
 ---
 
