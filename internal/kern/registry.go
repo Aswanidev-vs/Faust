@@ -49,6 +49,7 @@ func init() {
 		{ir.OpRoPE, ScalarRoPE},
 		{ir.OpSiLU, ScalarSiLU},
 		{ir.OpGELU, ScalarGELU},
+		{ir.OpRelu, ScalarRelu},
 	}
 	for _, d := range defaults {
 		// init-time defaults cannot collide; a panic here means someone

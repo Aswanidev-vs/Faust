@@ -12,5 +12,4 @@ import (
 	_ "github.com/christerso/vulkan-go"
 	_ "github.com/ebitengine/purego"
 	_ "github.com/edsrzf/mmap-go"
-	_ "google.golang.org/protobuf/proto"
 )

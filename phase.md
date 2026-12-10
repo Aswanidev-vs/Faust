@@ -158,13 +158,14 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 
 ---
 
-## 8. Pending — Phase 6: ONNX frontend
+## 8. Partial — Phase 6: ONNX frontend
 
-- [ ] Protobuf-generated `onnx.proto` bindings (`internal/format/onnxproto/`).
-- [ ] ONNX frontend: parse → validate (opset, ir_version, shapes) → lower to IR.
-- [ ] Constant folding, graph simplification, backend partitioning.
-- [ ] Supported-op/opset/dtype matrix published (generated from kernel registry).
-- [ ] Exit criteria: transformer graph import + execution on CPU; unsupported ops = import error (never silent).
+- [x] Protobuf-generated `onnx.proto` bindings (`internal/format/onnxproto/`, protoc 29.3 + protoc-gen-go v1.36.12 matching the pinned runtime; source vendored with regeneration docs).
+- [x] ONNX frontend (`internal/format/onnxfront`): size-capped unmarshal → ir_version/opset validation → lowering to IR with propagated shapes. Supported: MatMul, Gemm (incl. transB on initializers and materialized C bias), Add, Mul, Softmax (last axis), LayerNormalization, RMSNormalization, Relu, Gelu (exact), Identity aliasing, Constant.
+- [x] Supported-op/opset/dtype matrix (`SupportedMatrix()`, cross-checked against the live kernel registry in tests). Unsupported ops (Conv, Reshape, Transpose, Gather, ReduceMean, Div, Sub, Erf, Sigmoid, Attention) are import errors, never silent.
+- [x] Exit criteria: MatMul→Relu→Softmax and Gemm(transB+bias) graphs import and execute on CPU matching hand oracles; symbolic dims, FLOAT16 weights, new opsets, and foreign domains rejected at import.
+- [ ] Constant folding, graph simplification, backend partitioning (optimizer passes exist; ONNX-specific folding pending).
+- [ ] Movement ops (Reshape/Transpose/Gather) and broader dtype coverage (F16/BF16) with the Phase 4/7 kernel work.
 
 ---
 
@@ -245,6 +246,7 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 | `80a24e7` | P4 | SIMD dot tier + Q8_0 fused kernel + parallel MatVec + blocked MatMul + GC config |
 | `6a5a175` | P5 | vkbackend device manager (faust_vulkan) + hw probe wiring |
 | `5f90cde` | P7 | audio STFT/mel (Gonum FFT) + FFmpeg media boundary |
+| `PENDING` | P6 | onnxproto bindings + onnxfront lowering + Relu op |
 
 ---
 

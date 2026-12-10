@@ -482,3 +482,20 @@ func TestScalarGELU(t *testing.T) {
 	dst := make([]float32, 4)
 	assertNoAllocs(t, "ScalarGELU", func() { _ = ScalarGELU(dst, inputs, Attrs{}) })
 }
+
+func TestScalarRelu(t *testing.T) {
+	dst := []float32{9, 9, 9, 9, 9}
+	in := []float32{-2, 0, 3.5, -0, 7}
+	if err := ScalarRelu(dst, [][]float32{in}, Attrs{}); err != nil {
+		t.Fatal(err)
+	}
+	want := []float32{0, 0, 3.5, 0, 7}
+	for i := range want {
+		if dst[i] != want[i] {
+			t.Fatalf("dst[%d] = %g, want %g", i, dst[i], want[i])
+		}
+	}
+	if err := ScalarRelu(dst, nil, Attrs{}); !errors.Is(err, ErrShape) {
+		t.Fatalf("nil inputs err = %v, want ErrShape", err)
+	}
+}

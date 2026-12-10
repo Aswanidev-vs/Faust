@@ -83,7 +83,7 @@ func shapeOf(op ir.OpID, in []tensor.Shape) (tensor.Shape, error) {
 			return nil, fmt.Errorf("%s: Phase 1 requires equal shapes, got %v and %v", op, in[0], in[1])
 		}
 		return cloneShape(in[0]), nil
-	case ir.OpRMSNorm, ir.OpLayerNorm, ir.OpSoftmax, ir.OpRoPE, ir.OpSiLU, ir.OpGELU:
+	case ir.OpRMSNorm, ir.OpLayerNorm, ir.OpSoftmax, ir.OpRoPE, ir.OpSiLU, ir.OpGELU, ir.OpRelu:
 		if len(in) == 0 {
 			return nil, fmt.Errorf("%s: want at least 1 input, got 0", op)
 		}

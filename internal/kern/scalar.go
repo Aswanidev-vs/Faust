@@ -305,6 +305,25 @@ func ScalarSiLU(dst []float32, inputs [][]float32, attrs Attrs) error {
 	return nil
 }
 
+// ScalarRelu is the float32 oracle for rectified linear units.
+func ScalarRelu(dst []float32, inputs [][]float32, attrs Attrs) error {
+	if err := checkLen("ScalarRelu", "inputs", len(inputs), 1); err != nil {
+		return err
+	}
+	if err := checkLen("ScalarRelu", "x", len(inputs[0]), len(dst)); err != nil {
+		return err
+	}
+	x := inputs[0]
+	for i := range dst {
+		if x[i] > 0 {
+			dst[i] = x[i]
+		} else {
+			dst[i] = 0
+		}
+	}
+	return nil
+}
+
 // ScalarGELU is the float32 oracle for the exact Gaussian-error GELU.
 func ScalarGELU(dst []float32, inputs [][]float32, attrs Attrs) error {
 	if err := checkLen("ScalarGELU", "inputs", len(inputs), 1); err != nil {

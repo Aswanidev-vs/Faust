@@ -5,7 +5,8 @@ package ir
 // surprise (ARCHITECTURE.md §5.2).
 type OpID string
 
-// Phase 1 operator set.
+// Phase 1 operator set, plus Relu (added for the Phase 6 ONNX frontend,
+// where Relu is ubiquitous in transformer graphs).
 const (
 	OpMatMul    OpID = "MatMul"
 	OpMatVec    OpID = "MatVec"
@@ -17,4 +18,5 @@ const (
 	OpRoPE      OpID = "RoPE"
 	OpSiLU      OpID = "SiLU"
 	OpGELU      OpID = "GELU"
+	OpRelu      OpID = "Relu"
 )
