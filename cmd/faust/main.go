@@ -189,6 +189,61 @@ func terminalInput(r io.Reader) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
+func runSpinner() func() {
+	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			fmt.Fprintf(os.Stderr, "\r\x1b[K  %s loading model… %.1fs", frames[i%len(frames)], time.Since(start).Seconds())
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+		fmt.Fprint(os.Stderr, "\r\x1b[K")
+	}
+}
+
+func runSpinnerGen(start time.Time) func() {
+	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			fmt.Fprintf(os.Stderr, "\r\x1b[K  %s generating… %.1fs  (prefill)", frames[i%len(frames)], time.Since(start).Seconds())
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	return func() {
+		close(stop)
+		<-done
+		fmt.Fprint(os.Stderr, "\r\x1b[K")
+	}
+}
+
 func readPrompt(in io.Reader, out io.Writer, showMarker bool) (string, error) {
 	if showMarker {
 		if _, err := fmt.Fprint(out, "> "); err != nil {
@@ -292,6 +347,30 @@ func newRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			runInteractive := !cmd.Flags().Changed("prompt") && terminalInput(cmd.InOrStdin())
+			var promptCh = make(chan string, 1)
+			var promptErrCh = make(chan error, 1)
+			if runInteractive {
+				reader := bufio.NewReader(cmd.InOrStdin())
+				go func() {
+					for {
+						fmt.Fprint(out, "> ")
+						line, err := reader.ReadString('\n')
+						line = strings.TrimSuffix(line, "\n")
+						line = strings.TrimSuffix(line, "\r")
+						if strings.TrimSpace(line) == "" {
+							if err != nil && errors.Is(err, io.EOF) {
+								promptErrCh <- io.EOF
+								return
+							}
+							continue
+						}
+						promptCh <- line
+						return
+					}
+				}()
+			}
+
 			// Ctrl-C cancels generation between kernel steps.
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
@@ -307,9 +386,34 @@ func newRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			m, err := eng.LoadModel(ctx, args[0])
-			if err != nil {
-				return err
+			var stopSpinner func()
+			type loadResult struct {
+				model *faust.Model
+				err   error
+			}
+			loadCh := make(chan loadResult, 1)
+			if !quiet {
+				stopSpinner = runSpinner()
+			}
+			go func() {
+				m, err := eng.LoadModel(ctx, args[0])
+				loadCh <- loadResult{model: m, err: err}
+			}()
+			var m *faust.Model
+			select {
+			case res := <-loadCh:
+				if stopSpinner != nil {
+					stopSpinner()
+				}
+				if res.err != nil {
+					return res.err
+				}
+				m = res.model
+			case <-ctx.Done():
+				if stopSpinner != nil {
+					stopSpinner()
+				}
+				return ctx.Err()
 			}
 			defer m.Close()
 			sessOpts := []faust.SessionOption{faust.WithContextLength(ctxLen), faust.WithSampling(sampling)}
@@ -324,6 +428,10 @@ func newRunCmd() *cobra.Command {
 				return err
 			}
 			defer s.Close()
+
+			if !quiet {
+				fmt.Fprintf(cmd.ErrOrStderr(), "faust: model loaded (%s)\n", arch)
+			}
 
 			if !quiet {
 				// Effective settings, defaults included, on stderr so stdout
@@ -353,16 +461,27 @@ func newRunCmd() *cobra.Command {
 
 			genPrompt := prompt
 			if !cmd.Flags().Changed("prompt") {
-				interactive := terminalInput(cmd.InOrStdin())
-				input, readErr := readPrompt(cmd.InOrStdin(), out, interactive)
-				if readErr == nil {
-					genPrompt = input
-				} else if !errors.Is(readErr, io.EOF) {
-					return fmt.Errorf("read prompt: %w", readErr)
-				} else if interactive {
-					return fmt.Errorf("read prompt: no prompt provided")
+				if runInteractive {
+					select {
+					case line := <-promptCh:
+						genPrompt = line
+					case perr := <-promptErrCh:
+						return fmt.Errorf("read prompt: %w", perr)
+					case <-ctx.Done():
+						return ctx.Err()
+					}
 				} else {
-					genPrompt = "Hello"
+					interactive := terminalInput(cmd.InOrStdin())
+					input, readErr := readPrompt(cmd.InOrStdin(), out, interactive)
+					if readErr == nil {
+						genPrompt = input
+					} else if !errors.Is(readErr, io.EOF) {
+						return fmt.Errorf("read prompt: %w", readErr)
+					} else if interactive {
+						return fmt.Errorf("read prompt: no prompt provided")
+					} else {
+						genPrompt = "Hello"
+					}
 				}
 			}
 			genPrompt = preparePrompt(arch, genPrompt, think)
@@ -382,7 +501,15 @@ func newRunCmd() *cobra.Command {
 			start := time.Now()
 			var first time.Time
 			count := 0
+			var genStopSpinner func()
+			if !quiet {
+				genStopSpinner = runSpinnerGen(start)
+			}
 			err = s.Generate(ctx, genPrompt, func(tok faust.Token) error {
+				if genStopSpinner != nil {
+					genStopSpinner()
+					genStopSpinner = nil
+				}
 				if _, werr := fmt.Fprint(out, tok.Text); werr != nil {
 					return werr
 				}
