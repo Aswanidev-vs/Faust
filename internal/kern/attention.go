@@ -20,14 +20,25 @@ import (
 // Head h attends to KV head h/(heads/kvHeads) (GQA grouping). Scale is
 // 1/sqrt(headDim) with max-subtracted softmax, matching ScalarSoftmax.
 func Attention(dst, q, kCache, vCache, scores []float32, heads, kvHeads, headDim, positions int) error {
+	return AttentionStrided(dst, q, kCache, vCache, scores, heads, kvHeads, headDim, positions, positions)
+}
+
+// AttentionStrided is Attention over a cache gathered at a larger stride:
+// each KV head block holds stride positions, but only the first positions
+// are attended. Batched prefill gathers once at the chunk-end stride and
+// queries causal prefixes of it.
+func AttentionStrided(dst, q, kCache, vCache, scores []float32, heads, kvHeads, headDim, positions, stride int) error {
 	if heads <= 0 || kvHeads <= 0 || headDim <= 0 || positions <= 0 {
 		return fmt.Errorf("Attention: heads/kvHeads/headDim/positions must be positive: %w", ErrShape)
+	}
+	if stride < positions {
+		return fmt.Errorf("Attention: stride %d < positions %d: %w", stride, positions, ErrShape)
 	}
 	if heads%kvHeads != 0 {
 		return fmt.Errorf("Attention: heads %d not a multiple of kvHeads %d: %w", heads, kvHeads, ErrShape)
 	}
 	qLen := heads * headDim
-	kvLen := kvHeads * positions * headDim
+	kvLen := kvHeads * stride * headDim
 	if err := checkLen("Attention", "dst", len(dst), qLen); err != nil {
 		return err
 	}
@@ -52,7 +63,7 @@ func Attention(dst, q, kCache, vCache, scores []float32, heads, kvHeads, headDim
 	for h := 0; h < heads; h++ {
 		kvHead := h / group
 		qh := q[h*headDim : (h+1)*headDim]
-		base := kvHead * positions * headDim
+		base := kvHead * stride * headDim
 		max := float32(math.Inf(-1))
 		for p := 0; p < positions; p++ {
 			kh := kCache[base+p*headDim : base+(p+1)*headDim]

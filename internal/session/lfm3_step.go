@@ -131,10 +131,11 @@ func (s *Session) stepLFM3(tokenID int) ([]float32, error) {
 				}
 				convOut[c] = acc
 			}
-			// update state
+			// update state (shift within the channel row only)
 			for c := 0; c < m.hidden; c++ {
-				copy(st[c*stateLen:], st[c*stateLen+1:])
-				st[c*stateLen+stateLen-1] = s.gate[c]
+				row := st[c*stateLen : (c+1)*stateLen]
+				copy(row, row[1:])
+				row[stateLen-1] = s.gate[c]
 			}
 			// y = C * convOut
 			for i := 0; i < m.hidden; i++ {
@@ -170,7 +171,7 @@ func (s *Session) stepLFM3(tokenID int) ([]float32, error) {
 			return nil, fmt.Errorf("session: layer %d up: %w", li, err)
 		}
 		s.args[0] = s.gate
-		if err := kern.ScalarSiLU(s.tmp, s.args[:1], kern.Attrs{}); err != nil {
+		if err := kern.ScalarSiLU(s.tmp[:m.inter], s.args[:1], kern.Attrs{}); err != nil {
 			return nil, fmt.Errorf("session: layer %d silu: %w", li, err)
 		}
 		for i := 0; i < m.inter; i++ {
@@ -213,6 +214,18 @@ func (s *Session) applyRopeLFM(layerType string, pos int) {
 	m := s.m
 	hd := m.headDim
 	half := hd / 2
+	cosH := make([]float32, half)
+	sinH := make([]float32, half)
+	ropeCosSin(layerType, pos, hd, cosH, sinH)
+	ropeApplyRow(s.q, m.heads, s.k, m.kvHeads, hd, cosH, sinH)
+}
+
+// ropeCosSin fills per-position cos/sin tables (len headDim/2) for one
+// layer type: full_attention uses theta 1e6 with partial rotary factor 0.5
+// (angles past the rotary fraction get cos=1, sin=0), sliding_attention
+// uses theta 1e4 on the full head dim.
+func ropeCosSin(layerType string, pos, hd int, cosH, sinH []float32) {
+	half := hd / 2
 	theta := 1e4
 	partial := 1.0
 	if layerType == "full_attention" {
@@ -220,37 +233,42 @@ func (s *Session) applyRopeLFM(layerType string, pos int) {
 		partial = 0.5
 	}
 	ropeAngles := int(partial * float64(hd) / 2.0)
-	cosH := make([]float32, half)
-	sinH := make([]float32, half)
-	for j := 0; j < ropeAngles && j < half; j++ {
-		angle := float64(pos) / math.Pow(theta, float64(2*j)/float64(hd))
-		cosH[j] = float32(math.Cos(angle))
-		sinH[j] = float32(math.Sin(angle))
-	}
-	for j := ropeAngles; j < half; j++ {
-		cosH[j] = 1
-		sinH[j] = 0
-	}
-	for h := 0; h < m.heads; h++ {
-		base := h * hd
-		for j := 0; j < half; j++ {
-			a := s.q[base+j]
-			b := s.q[base+j+half]
-			c := cosH[j]
-			sn := sinH[j]
-			s.q[base+j] = a*c - b*sn
-			s.q[base+j+half] = b*c + a*sn
+	for j := 0; j < half; j++ {
+		if j < ropeAngles {
+			angle := float64(pos) / math.Pow(theta, float64(2*j)/float64(hd))
+			cosH[j] = float32(math.Cos(angle))
+			sinH[j] = float32(math.Sin(angle))
+		} else {
+			cosH[j] = 1
+			sinH[j] = 0
 		}
 	}
-	for h := 0; h < m.kvHeads; h++ {
+}
+
+// ropeApplyRow applies rotate-half RoPE in place to one token's q (heads)
+// and k (kvHeads) rows using pre-filled cos/sin tables.
+func ropeApplyRow(q []float32, heads int, k []float32, kvHeads int, hd int, cosH, sinH []float32) {
+	half := hd / 2
+	for h := 0; h < heads; h++ {
 		base := h * hd
 		for j := 0; j < half; j++ {
-			a := s.k[base+j]
-			b := s.k[base+j+half]
+			a := q[base+j]
+			b := q[base+j+half]
 			c := cosH[j]
 			sn := sinH[j]
-			s.k[base+j] = a*c - b*sn
-			s.k[base+j+half] = b*c + a*sn
+			q[base+j] = a*c - b*sn
+			q[base+j+half] = b*c + a*sn
+		}
+	}
+	for h := 0; h < kvHeads; h++ {
+		base := h * hd
+		for j := 0; j < half; j++ {
+			a := k[base+j]
+			b := k[base+j+half]
+			c := cosH[j]
+			sn := sinH[j]
+			k[base+j] = a*c - b*sn
+			k[base+j+half] = b*c + a*sn
 		}
 	}
 }

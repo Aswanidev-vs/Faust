@@ -7,7 +7,9 @@ package session
 import (
 	"encoding/binary"
 	"fmt"
+	"runtime"
 	"slices"
+	"sync"
 
 	"faust/internal/format"
 	"faust/internal/format/hfconfig"
@@ -225,8 +227,49 @@ func toF32(w format.Weight) ([]float32, error) {
 	return f, nil
 }
 
+// dequantParallel expands quantized blocks into dst, splitting the block
+// range across workers for large weights. Malformed inputs fall through to
+// the sequential decoder so its error is preserved verbatim. Chunks are
+// block-aligned and write disjoint dst ranges.
+func dequantParallel(dst []float32, src []byte, blockBytes, blockValues int, fn func([]float32, []byte) error) error {
+	if len(src)%blockBytes != 0 || len(dst) != len(src)/blockBytes*blockValues {
+		return fn(dst, src)
+	}
+	blocks := len(src) / blockBytes
+	workers := runtime.NumCPU()
+	if workers > 16 {
+		workers = 16
+	}
+	if workers <= 1 || blocks < workers*4 {
+		return fn(dst, src)
+	}
+	per := (blocks + workers - 1) / workers
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for wi := 0; wi < workers; wi++ {
+		start := wi * per
+		if start >= blocks {
+			break
+		}
+		end := min(start+per, blocks)
+		wg.Add(1)
+		go func(wi, start, end int) {
+			defer wg.Done()
+			errs[wi] = fn(dst[start*blockValues:end*blockValues], src[start*blockBytes:end*blockBytes])
+		}(wi, start, end)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // weightToF32 decodes a weight (F32, Q4_0, Q8_0, or Q6_K) into a flat
-// []float32 of numel elements.
+// []float32 of numel elements. Large quantized weights dequantize in
+// parallel across blocks (see dequantParallel).
 func weightToF32(w format.Weight) ([]float32, error) {
 	n, err := w.Shape.Numel()
 	if err != nil {
@@ -240,19 +283,19 @@ func weightToF32(w format.Weight) ([]float32, error) {
 		return toF32(w)
 	case tensor.Q4_0:
 		dst := make([]float32, n)
-		if err := quant.DequantQ4_0(dst, w.Data); err != nil {
+		if err := dequantParallel(dst, w.Data, quant.Q4_0BlockBytes, quant.Q4_0BlockValues, quant.DequantQ4_0); err != nil {
 			return nil, fmt.Errorf("weight %q: %w", w.Name, err)
 		}
 		return dst, nil
 	case tensor.Q8_0:
 		dst := make([]float32, n)
-		if err := quant.DequantQ8_0(dst, w.Data); err != nil {
+		if err := dequantParallel(dst, w.Data, quant.Q8_0BlockBytes, quant.Q8_0BlockValues, quant.DequantQ8_0); err != nil {
 			return nil, fmt.Errorf("weight %q: %w", w.Name, err)
 		}
 		return dst, nil
 	case tensor.Q6_K:
 		dst := make([]float32, n)
-		if err := dequantQ6_K(dst, w.Data); err != nil {
+		if err := dequantParallel(dst, w.Data, 210, 256, dequantQ6_K); err != nil {
 			return nil, fmt.Errorf("weight %q: %w", w.Name, err)
 		}
 		return dst, nil

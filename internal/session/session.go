@@ -126,7 +126,7 @@ func NewSession(m *Model, bpe *tokenizer.BPE, sampling Sampling, ctxLen int, opt
 		gate:    make([]float32, m.inter),
 		up:      make([]float32, m.inter),
 		mid:     make([]float32, m.inter),
-		tmp:     make([]float32, m.inter),
+		tmp:     make([]float32, max(m.inter, 3*m.hidden)),
 		cosT:    make([]float32, m.hidden),
 		sinT:    make([]float32, m.hidden),
 		scores:  make([]float32, ctxLen),
@@ -230,15 +230,23 @@ func (s *Session) GenerateIDs(ctx context.Context, ids []int, maxNew int, fn fun
 		}
 	}
 	var logits []float32
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		l, err := s.step(id)
+	if s.m.modelType == "lfm3" && len(ids) > 1 {
+		l, err := s.prefillLFM3(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
 		logits = l
+	} else {
+		for _, id := range ids {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			l, err := s.step(id)
+			if err != nil {
+				return nil, err
+			}
+			logits = l
+		}
 	}
 	var out []int
 	for i := 0; i < maxNew; i++ {
@@ -378,10 +386,10 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 			return nil, fmt.Errorf("session: layer %d up: %w", li, err)
 		}
 		s.args[0] = s.gate
-		if err := kern.ScalarSiLU(s.tmp, s.args[:1], kern.Attrs{}); err != nil {
+		if err := kern.ScalarSiLU(s.tmp[:m.inter], s.args[:1], kern.Attrs{}); err != nil {
 			return nil, fmt.Errorf("session: layer %d silu: %w", li, err)
 		}
-		s.args[0], s.args[1] = s.tmp, s.up
+		s.args[0], s.args[1] = s.tmp[:m.inter], s.up
 		if err := kern.ScalarMul(s.mid, s.args[:2], kern.Attrs{}); err != nil {
 			return nil, fmt.Errorf("session: layer %d mul: %w", li, err)
 		}
