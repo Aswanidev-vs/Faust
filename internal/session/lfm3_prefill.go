@@ -43,8 +43,8 @@ func newLFM3Batch(m *Model, capTokens int) *lfm3Batch {
 	}
 }
 
-func (s *Session) matmul(dst, w, in []float32, tokens, rows, cols int) error {
-	return kern.MatMulParallel(dst, w, in, tokens, rows, cols, s.threads)
+func (s *Session) matmul(dst []float32, w matWeight, in []float32, tokens, rows, cols int) error {
+	return w.MatMul(dst, in, tokens, rows, cols, s.threads)
 }
 
 func (s *Session) rmsNormRow(dst, x, scale []float32, width int) error {
@@ -100,7 +100,7 @@ func (s *Session) prefillLFM3(ctx context.Context, ids []int) ([]float32, error)
 		return nil, fmt.Errorf("session: final rmsnorm: %w", err)
 	}
 	head := m.lmHead
-	if head == nil {
+	if head.IsZero() {
 		head = m.emb
 	}
 	if err := s.matvec(s.logits, head, s.h, m.vocab, m.hidden); err != nil {
@@ -123,7 +123,9 @@ func (s *Session) prefillChunkLFM3(b *lfm3Batch, ids []int) error {
 	sinH := make([]float32, hd/2)
 
 	for t, id := range ids {
-		copy(b.x[t*H:(t+1)*H], m.emb[id*H:(id+1)*H])
+		if err := m.emb.EmbRow(b.x[t*H:(t+1)*H], id, H); err != nil {
+			return fmt.Errorf("session: embedding: %w", err)
+		}
 	}
 
 	for li := range m.layers {
@@ -186,7 +188,7 @@ func (s *Session) prefillChunkLFM3(b *lfm3Batch, ids []int) error {
 					return fmt.Errorf("session: layer %d attention: %w", li, err)
 				}
 			}
-			if m.useAttnGate && lw.gProj != nil {
+			if m.useAttnGate && !lw.gProj.IsZero() {
 				if err := s.matmul(b.gateVals[:T*m.heads], lw.gProj, b.h[:T*H], T, m.heads, H); err != nil {
 					return fmt.Errorf("session: layer %d gate proj: %w", li, err)
 				}

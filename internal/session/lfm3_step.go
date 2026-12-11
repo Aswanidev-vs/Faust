@@ -10,7 +10,9 @@ import (
 func (s *Session) stepLFM3(tokenID int) ([]float32, error) {
 	m := s.m
 	pos := s.pos
-	copy(s.x, m.emb[tokenID*m.hidden:(tokenID+1)*m.hidden])
+	if err := m.emb.EmbRow(s.x, tokenID, m.hidden); err != nil {
+		return nil, fmt.Errorf("session: embedding: %w", err)
+	}
 
 	for li := range m.layers {
 		lw := &m.layers[li]
@@ -67,7 +69,7 @@ func (s *Session) stepLFM3(tokenID int) ([]float32, error) {
 				return nil, fmt.Errorf("session: layer %d attention: %w", li, err)
 			}
 			// attention gate
-			if m.useAttnGate && lw.gProj != nil {
+			if m.useAttnGate && !lw.gProj.IsZero() {
 				gateVals := make([]float32, m.heads)
 				if err := s.matvec(gateVals, lw.gProj, s.h, m.heads, m.hidden); err != nil {
 					return nil, fmt.Errorf("session: layer %d gate proj: %w", li, err)
@@ -200,7 +202,7 @@ func (s *Session) stepLFM3(tokenID int) ([]float32, error) {
 		return nil, fmt.Errorf("session: final rmsnorm: %w", err)
 	}
 	head := m.lmHead
-	if head == nil {
+	if head.IsZero() {
 		head = m.emb
 	}
 	if err := s.matvec(s.logits, head, s.h, m.vocab, m.hidden); err != nil {

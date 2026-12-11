@@ -12,7 +12,9 @@ import (
 	"sync"
 
 	"faust/internal/format"
+	"faust/internal/format/ggufx"
 	"faust/internal/format/hfconfig"
+	"faust/internal/kern"
 	"faust/internal/quant"
 	"faust/internal/tensor"
 )
@@ -42,22 +44,179 @@ var (
 )
 
 type layerWeights struct {
-	layerType        string
-	norm, q, k, v, o []float32
-	ffnNorm          []float32
-	gate, up, down   []float32
-	qNorm, kNorm     []float32
-	gProj            []float32
-	postOpNorm       []float32
-	postFfnNorm      []float32
-	convW            []float32
-	convBiasW        []float32
-	inProj, outProj  []float32
+	layerType       string
+	norm            []float32
+	q, k, v, o      matWeight
+	ffnNorm         []float32
+	gate, up, down  matWeight
+	qNorm, kNorm    []float32
+	gProj           matWeight
+	postOpNorm      []float32
+	postFfnNorm     []float32
+	convW           []float32
+	convBiasW       []float32
+	inProj, outProj matWeight
 }
 
-// Model is a validated Llama-class weight set ready for decode. Weights are
-// decoded to []float32 once at load; the store's borrowed bytes are not
-// retained, so the store may close independently after LoadModel.
+// matWeight is a model matrix stored either as F32 floats or as retained
+// quantized bytes. MatVec/MatMul dispatch by dtype, so Q4_0/Q8_0/Q6_K
+// models are never expanded to F32 at load.
+type matWeight struct {
+	dtype tensor.DType
+	q     []byte    // raw quantized bytes when dtype != tensor.F32; aliases the store's Data
+	w     []float32 // F32 data when dtype == tensor.F32
+}
+
+// IsZero reports an unset weight (absent optional weights).
+func (m matWeight) IsZero() bool {
+	return len(m.w) == 0 && len(m.q) == 0
+}
+
+// MatVec computes dst[i] = dot(W[i], in). workers<=1 selects scalar kernels.
+func (m matWeight) MatVec(dst, in []float32, rows, cols, workers int) error {
+	switch m.dtype {
+	case tensor.F32:
+		return kern.MatVecParallel(dst, m.w, in, rows, cols, workers)
+	case tensor.Q4_0:
+		if workers <= 1 {
+			return quant.MatVecQ4_0(dst, m.q, in, rows, cols)
+		}
+		return quant.MatVecQ4_0Parallel(dst, m.q, in, rows, cols, workers)
+	case tensor.Q8_0:
+		if workers <= 1 {
+			return quant.MatVecQ8_0(dst, m.q, in, rows, cols)
+		}
+		return quant.MatVecQ8_0Parallel(dst, m.q, in, rows, cols, workers)
+	case tensor.Q6_K:
+		if workers <= 1 {
+			return quant.MatVecQ6_K(dst, m.q, in, rows, cols)
+		}
+		return quant.MatVecQ6_KParallel(dst, m.q, in, rows, cols, workers)
+	default:
+		return fmt.Errorf("matWeight: unsupported dtype %s", m.dtype)
+	}
+}
+
+// MatMul computes dst[t*rows+i] = dot(W[i], in[t*cols:(t+1)*cols]) for all tokens.
+func (m matWeight) MatMul(dst, in []float32, tokens, rows, cols, workers int) error {
+	switch m.dtype {
+	case tensor.F32:
+		return kern.MatMulParallel(dst, m.w, in, tokens, rows, cols, workers)
+	case tensor.Q4_0:
+		return quant.MatMulQ4_0Parallel(dst, m.q, in, tokens, rows, cols, workers)
+	case tensor.Q8_0, tensor.Q6_K:
+		if rows <= 0 || cols <= 0 {
+			return fmt.Errorf("matWeight: MatMul: rows %d cols %d must be positive", rows, cols)
+		}
+		// Batched Q8_0/Q6_K kernels are a later addition; dequantize once,
+		// then reuse the F32 batched kernel.
+		tmp := make([]float32, rows*cols)
+		var err error
+		if m.dtype == tensor.Q8_0 {
+			err = quant.DequantQ8_0(tmp, m.q)
+		} else {
+			err = quant.DequantQ6_K(tmp, m.q)
+		}
+		if err != nil {
+			return fmt.Errorf("matWeight: MatMul: %w", err)
+		}
+		return kern.MatMulParallel(dst, tmp, in, tokens, rows, cols, workers)
+	default:
+		return fmt.Errorf("matWeight: unsupported dtype %s", m.dtype)
+	}
+}
+
+// EmbRow copies/dequantizes embedding row `row` (cols wide) into dst.
+func (m matWeight) EmbRow(dst []float32, row, cols int) error {
+	if cols <= 0 {
+		return fmt.Errorf("matWeight: EmbRow: cols %d must be positive", cols)
+	}
+	if len(dst) != cols {
+		return fmt.Errorf("matWeight: EmbRow: dst %d elements, want %d", len(dst), cols)
+	}
+	if row < 0 {
+		return fmt.Errorf("matWeight: EmbRow: row %d out of range", row)
+	}
+	switch m.dtype {
+	case tensor.F32:
+		if (row+1)*cols > len(m.w) {
+			return fmt.Errorf("matWeight: EmbRow: row %d out of range for %d elements", row, len(m.w))
+		}
+		copy(dst, m.w[row*cols:(row+1)*cols])
+		return nil
+	case tensor.Q4_0, tensor.Q8_0, tensor.Q6_K:
+		blockValues, blockBytes, _ := quantBlockLayout(m.dtype)
+		if cols%blockValues != 0 {
+			return fmt.Errorf("matWeight: EmbRow: cols %d not multiple of %d for %s", cols, blockValues, m.dtype)
+		}
+		rowBytes := cols / blockValues * blockBytes
+		if (row+1)*rowBytes > len(m.q) {
+			return fmt.Errorf("matWeight: EmbRow: row %d out of range for %d bytes", row, len(m.q))
+		}
+		src := m.q[row*rowBytes : (row+1)*rowBytes]
+		var err error
+		switch m.dtype {
+		case tensor.Q4_0:
+			err = quant.DequantQ4_0(dst, src)
+		case tensor.Q8_0:
+			err = quant.DequantQ8_0(dst, src)
+		default:
+			err = quant.DequantQ6_K(dst, src)
+		}
+		if err != nil {
+			return fmt.Errorf("matWeight: EmbRow: %w", err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("matWeight: unsupported dtype %s", m.dtype)
+	}
+}
+
+func quantBlockLayout(dt tensor.DType) (values, bytes int, ok bool) {
+	switch dt {
+	case tensor.Q4_0:
+		return quant.Q4_0BlockValues, quant.Q4_0BlockBytes, true
+	case tensor.Q8_0:
+		return quant.Q8_0BlockValues, quant.Q8_0BlockBytes, true
+	case tensor.Q6_K:
+		return quant.Q6_KBlockValues, quant.Q6_KBlockBytes, true
+	}
+	return 0, 0, false
+}
+
+// matWeightFrom builds a matWeight from a store weight without dequantizing
+// quantized weights (they alias w.Data; the Model's retained store keeps
+// that memory alive). F32 weights copy via toF32. Unsupported dtypes error.
+func matWeightFrom(w format.Weight) (matWeight, error) {
+	n, err := w.Shape.Numel()
+	if err != nil {
+		return matWeight{}, fmt.Errorf("weight %q: %w", w.Name, err)
+	}
+	if n <= 0 {
+		return matWeight{}, fmt.Errorf("weight %q: invalid numel %d", w.Name, n)
+	}
+	switch w.DType {
+	case tensor.F32:
+		f, err := toF32(w)
+		if err != nil {
+			return matWeight{}, err
+		}
+		return matWeight{dtype: tensor.F32, w: f}, nil
+	case tensor.Q4_0, tensor.Q8_0, tensor.Q6_K:
+		blockValues, blockBytes, _ := quantBlockLayout(w.DType)
+		want := n / int64(blockValues) * int64(blockBytes)
+		if n%int64(blockValues) != 0 || int64(len(w.Data)) != want {
+			return matWeight{}, fmt.Errorf("weight %q: %d bytes for shape %v, want %d for %s", w.Name, len(w.Data), []int64(w.Shape), want, w.DType)
+		}
+		return matWeight{dtype: w.DType, q: w.Data}, nil
+	default:
+		return matWeight{}, fmt.Errorf("weight %q: unsupported dtype %s", w.Name, w.DType)
+	}
+}
+
+// Model is a validated Llama-class weight set ready for decode. Matrix
+// weights keep their stored dtype (quantized weights alias the retained
+// store's bytes); norms are decoded to []float32 once at load.
 type Model struct {
 	modelType      string
 	cfg            *hfconfig.Config
@@ -66,10 +225,13 @@ type Model struct {
 	heads, kvHeads int
 	headDim        int
 	vocab          int
-	emb            []float32
+	emb            matWeight
 	layers         []layerWeights
 	finalNorm      []float32
-	lmHead         []float32 // nil means tied to emb
+	lmHead         matWeight // zero means tied to emb
+	store          format.Store
+	closeOnce      sync.Once
+	closeErr       error
 	eos            int
 	layerTypes     []string
 	useSandwich    bool
@@ -79,22 +241,57 @@ type Model struct {
 	slidingWindow  int
 }
 
+// prefaultStore warms a ggufx store's mappings so the first inference pass
+// does not pay demand-paging stalls; a no-op for non-GGUF stores (e.g.
+// in-memory safetensors fixtures, already resident).
+func prefaultStore(store format.Store) {
+	if p, ok := store.(*ggufx.Model); ok {
+		p.Prefault()
+	}
+}
+
 // VocabSize returns the embedding row count.
 func (m *Model) VocabSize() int { return m.vocab }
 
 // EOS returns the configured end-of-sequence token id, or -1 when unset.
 func (m *Model) EOS() int { return m.eos }
 
-// LoadModel validates cfg and store into a decodable Model. Every required
-// tensor must exist as F32 with the shape the config implies; a quantized or
-// mis-shaped weight is a load error, never a mid-generation surprise (§13).
-func LoadModel(cfg *hfconfig.Config, store format.Store) (*Model, error) {
+// Close releases the retained store exactly once; safe to call repeatedly.
+func (m *Model) Close() error {
+	if m == nil {
+		return nil
+	}
+	m.closeOnce.Do(func() {
+		if m.store != nil {
+			m.closeErr = m.store.Close()
+		}
+	})
+	return m.closeErr
+}
+
+// LoadModel validates cfg and store into a decodable Model. Matrices may
+// be F32, Q4_0, Q8_0, or Q6_K and are retained in their stored form; norms
+// are decoded to F32. A mis-shaped or unsupported weight is a load error,
+// never a mid-generation surprise (§13). On success the Model retains the
+// store (see Close); on any error the store is closed before returning.
+func LoadModel(cfg *hfconfig.Config, store format.Store) (m *Model, err error) {
 	if cfg == nil {
+		if store != nil {
+			_ = store.Close()
+		}
 		return nil, fmt.Errorf("session: nil config")
 	}
 	if cfg.ModelType == "lfm3" {
 		return loadLFM3Model(cfg, store)
 	}
+	defer func() {
+		if err != nil {
+			m = nil
+			if store != nil {
+				_ = store.Close()
+			}
+		}
+	}()
 	hidden := cfg.HiddenSize
 	if hidden <= 0 || cfg.NumAttentionHeads <= 0 || hidden%cfg.NumAttentionHeads != 0 {
 		return nil, fmt.Errorf("session: hidden_size %d not divisible by num_attention_heads %d", hidden, cfg.NumAttentionHeads)
@@ -106,8 +303,8 @@ func LoadModel(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 	if cfg.NumAttentionHeads%kvHeads != 0 {
 		return nil, fmt.Errorf("session: heads %d not a multiple of kv heads %d", cfg.NumAttentionHeads, kvHeads)
 	}
-	m := &Model{
-		cfg: cfg, hidden: hidden, inter: cfg.IntermediateSize,
+	m = &Model{
+		cfg: cfg, store: store, hidden: hidden, inter: cfg.IntermediateSize,
 		heads: cfg.NumAttentionHeads, kvHeads: kvHeads,
 		headDim: hidden / cfg.NumAttentionHeads, eos: cfg.EOS,
 	}
@@ -127,7 +324,10 @@ func LoadModel(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 	if cfg.VocabSize > 0 && cfg.VocabSize != m.vocab {
 		return nil, fmt.Errorf("session: vocab_size %d != embedding rows %d", cfg.VocabSize, m.vocab)
 	}
-	if m.emb, err = toF32(embW); err != nil {
+	if blockValues, _, quantized := quantBlockLayout(embW.DType); quantized && embW.Shape[1]%int64(blockValues) != 0 {
+		return nil, fmt.Errorf("session: embedding shape %v, cols %d not multiple of %d for %s", []int64(embW.Shape), embW.Shape[1], blockValues, embW.DType)
+	}
+	if m.emb, err = matWeightFrom(embW); err != nil {
 		return nil, fmt.Errorf("session: %w", err)
 	}
 
@@ -135,19 +335,20 @@ func LoadModel(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 	for li := 0; li < cfg.NumHiddenLayers; li++ {
 		var lw layerWeights
 		steps := []struct {
-			dst   *[]float32
+			dstF  *[]float32
+			dstM  *matWeight
 			alias []string
 			want  tensor.Shape
 		}{
-			{&lw.norm, names.norm, tensor.Shape{int64(hidden)}},
-			{&lw.q, names.q, tensor.Shape{int64(hidden), int64(hidden)}},
-			{&lw.k, names.k, tensor.Shape{int64(kvHeads * m.headDim), int64(hidden)}},
-			{&lw.v, names.v, tensor.Shape{int64(kvHeads * m.headDim), int64(hidden)}},
-			{&lw.o, names.o, tensor.Shape{int64(hidden), int64(hidden)}},
-			{&lw.ffnNorm, names.ffnNorm, tensor.Shape{int64(hidden)}},
-			{&lw.gate, names.gate, tensor.Shape{int64(cfg.IntermediateSize), int64(hidden)}},
-			{&lw.up, names.up, tensor.Shape{int64(cfg.IntermediateSize), int64(hidden)}},
-			{&lw.down, names.down, tensor.Shape{int64(hidden), int64(cfg.IntermediateSize)}},
+			{dstF: &lw.norm, alias: names.norm, want: tensor.Shape{int64(hidden)}},
+			{dstM: &lw.q, alias: names.q, want: tensor.Shape{int64(hidden), int64(hidden)}},
+			{dstM: &lw.k, alias: names.k, want: tensor.Shape{int64(kvHeads * m.headDim), int64(hidden)}},
+			{dstM: &lw.v, alias: names.v, want: tensor.Shape{int64(kvHeads * m.headDim), int64(hidden)}},
+			{dstM: &lw.o, alias: names.o, want: tensor.Shape{int64(hidden), int64(hidden)}},
+			{dstF: &lw.ffnNorm, alias: names.ffnNorm, want: tensor.Shape{int64(hidden)}},
+			{dstM: &lw.gate, alias: names.gate, want: tensor.Shape{int64(cfg.IntermediateSize), int64(hidden)}},
+			{dstM: &lw.up, alias: names.up, want: tensor.Shape{int64(cfg.IntermediateSize), int64(hidden)}},
+			{dstM: &lw.down, alias: names.down, want: tensor.Shape{int64(hidden), int64(cfg.IntermediateSize)}},
 		}
 		for _, st := range steps {
 			alias := make([]string, len(st.alias))
@@ -161,11 +362,22 @@ func LoadModel(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 			if !slices.Equal([]int64(w.Shape), []int64(st.want)) {
 				return nil, fmt.Errorf("session: layer %d weight %q shape %v, want %v", li, w.Name, []int64(w.Shape), st.want)
 			}
-			f, err := toF32(w)
-			if err != nil {
-				return nil, fmt.Errorf("session: layer %d: %w", li, err)
+			if st.dstM != nil {
+				if blockValues, _, quantized := quantBlockLayout(w.DType); quantized && w.Shape[1]%int64(blockValues) != 0 {
+					return nil, fmt.Errorf("session: layer %d weight %q shape %v, cols %d not multiple of %d for %s", li, w.Name, []int64(w.Shape), w.Shape[1], blockValues, w.DType)
+				}
+				mw, err := matWeightFrom(w)
+				if err != nil {
+					return nil, fmt.Errorf("session: layer %d: %w", li, err)
+				}
+				*st.dstM = mw
+			} else {
+				f, err := weightToF32(w)
+				if err != nil {
+					return nil, fmt.Errorf("session: layer %d: %w", li, err)
+				}
+				*st.dstF = f
 			}
-			*st.dst = f
 		}
 		m.layers = append(m.layers, lw)
 	}
@@ -177,7 +389,7 @@ func LoadModel(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 	if !slices.Equal([]int64(fn.Shape), []int64{int64(hidden)}) {
 		return nil, fmt.Errorf("session: final norm shape %v, want [%d]", []int64(fn.Shape), hidden)
 	}
-	if m.finalNorm, err = toF32(fn); err != nil {
+	if m.finalNorm, err = weightToF32(fn); err != nil {
 		return nil, fmt.Errorf("session: %w", err)
 	}
 	if w, ok := lookupOK(store, lmHeadNames); ok {
@@ -185,10 +397,14 @@ func LoadModel(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 		if !slices.Equal([]int64(w.Shape), []int64(want)) {
 			return nil, fmt.Errorf("session: lm head shape %v, want %v", []int64(w.Shape), want)
 		}
-		if m.lmHead, err = toF32(w); err != nil {
+		if blockValues, _, quantized := quantBlockLayout(w.DType); quantized && w.Shape[1]%int64(blockValues) != 0 {
+			return nil, fmt.Errorf("session: lm head shape %v, cols %d not multiple of %d for %s", []int64(w.Shape), w.Shape[1], blockValues, w.DType)
+		}
+		if m.lmHead, err = matWeightFrom(w); err != nil {
 			return nil, fmt.Errorf("session: %w", err)
 		}
 	}
+	prefaultStore(store)
 	return m, nil
 }
 
@@ -209,8 +425,7 @@ func lookupOK(store format.Store, names []string) (format.Weight, bool) {
 	return format.Weight{}, false
 }
 
-// toF32 decodes an F32 weight once. Quantized scores stay unsupported until
-// the Phase 4 fused kernels land; dequantizing here would hide that boundary.
+// toF32 decodes an F32 weight once.
 func toF32(w format.Weight) ([]float32, error) {
 	if w.DType != tensor.F32 {
 		return nil, fmt.Errorf("weight %q dtype %s, want F32", w.Name, w.DType)

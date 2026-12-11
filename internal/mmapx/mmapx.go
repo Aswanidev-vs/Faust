@@ -108,6 +108,49 @@ func (f *File) Bytes() []byte { return f.b }
 // Len returns the mapped length in bytes.
 func (f *File) Len() int { return len(f.b) }
 
+// Prefault touches every page of the mapping, in parallel, so the first
+// inference pass does not pay demand-paging stalls (measured ~30s on a
+// ~1GB GGUF under Windows file-backed sections). Prefault is a no-op for
+// empty mappings and may be called repeatedly.
+func (f *File) Prefault() {
+	if f == nil || len(f.b) == 0 {
+		return
+	}
+	const pageSize = 4096
+	pages := (len(f.b) + pageSize - 1) / pageSize
+	workers := runtime.NumCPU()
+	if workers > 16 {
+		workers = 16
+	}
+	if workers <= 1 || pages < workers {
+		var sum byte
+		for i := 0; i < len(f.b); i += pageSize {
+			sum += f.b[i]
+		}
+		runtime.KeepAlive(sum)
+		return
+	}
+	per := (pages + workers - 1) / workers
+	var wg sync.WaitGroup
+	for wi := 0; wi < workers; wi++ {
+		start := wi * per * pageSize
+		if start >= len(f.b) {
+			break
+		}
+		end := min(start+per*pageSize, len(f.b))
+		wg.Add(1)
+		go func(start, end int) {
+			defer wg.Done()
+			var sum byte
+			for i := start; i < end; i += pageSize {
+				sum += f.b[i]
+			}
+			runtime.KeepAlive(sum)
+		}(start, end)
+	}
+	wg.Wait()
+}
+
 // Close unmaps the file and releases its descriptor. It is idempotent: later
 // calls are no-ops returning nil.
 func (f *File) Close() error {

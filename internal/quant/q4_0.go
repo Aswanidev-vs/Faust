@@ -57,20 +57,97 @@ func MatVecQ4_0(dst []float32, w []byte, x []float32, rows, cols int) error {
 	}
 	rowBytes := blocksPerRow * Q4_0BlockBytes
 	for i := 0; i < rows; i++ {
-		row := w[i*rowBytes : (i+1)*rowBytes]
-		var sum float32
-		for blk := 0; blk < blocksPerRow; blk++ {
-			b := row[blk*Q4_0BlockBytes:]
-			d := F16ToF32(binary.LittleEndian.Uint16(b))
-			xb := x[blk*Q4_0BlockValues:]
-			for j := 0; j < 16; j++ {
-				q := b[2+j]
-				sum += d * float32(int(q&0x0f)-8) * xb[j]
-				sum += d * float32(int(q>>4)-8) * xb[j+16]
+		dst[i] = dotQ4_0Row(w[i*rowBytes:(i+1)*rowBytes], x)
+	}
+	return nil
+}
+
+func dotQ4_0Row(row []byte, x []float32) float32 {
+	var sum float32
+	blocks := len(row) / Q4_0BlockBytes
+	for blk := 0; blk < blocks; blk++ {
+		b := row[blk*Q4_0BlockBytes:]
+		d := F16ToF32(binary.LittleEndian.Uint16(b))
+		xb := x[blk*Q4_0BlockValues:]
+		for j := 0; j < 16; j++ {
+			q := b[2+j]
+			sum += d * float32(int(q&0x0f)-8) * xb[j]
+			sum += d * float32(int(q>>4)-8) * xb[j+16]
+		}
+	}
+	return sum
+}
+
+// MatVecQ4_0Parallel splits output rows across workers; per-element sums
+// are identical to MatVecQ4_0.
+func MatVecQ4_0Parallel(dst []float32, w []byte, x []float32, rows, cols, workers int) error {
+	if rows <= 0 || cols <= 0 || cols%Q4_0BlockValues != 0 {
+		return fmt.Errorf("%w: rows %d, cols %d (cols must be a positive multiple of %d)", ErrLayout, rows, cols, Q4_0BlockValues)
+	}
+	blocksPerRow := cols / Q4_0BlockValues
+	wantW := rows * blocksPerRow * Q4_0BlockBytes
+	if len(w) != wantW {
+		return fmt.Errorf("%w: weights %d bytes, want %d", ErrLayout, len(w), wantW)
+	}
+	if len(x) != cols {
+		return fmt.Errorf("%w: x %d elements, want %d", ErrLayout, len(x), cols)
+	}
+	if len(dst) != rows {
+		return fmt.Errorf("%w: dst %d elements, want %d", ErrLayout, len(dst), rows)
+	}
+	rowBytes := blocksPerRow * Q4_0BlockBytes
+	runRows(rows, rows*cols, workers, func(start, end int) {
+		for i := start; i < end; i++ {
+			dst[i] = dotQ4_0Row(w[i*rowBytes:(i+1)*rowBytes], x)
+		}
+	})
+	return nil
+}
+
+// MatMulQ4_0Parallel is the batched prefill kernel:
+// dst[t*rows+i] = dot(dequant(row i), x[t*cols:(t+1)*cols]). Each weight
+// row is decoded once into scratch and applied to every token, and the dot
+// accumulates in the same order as MatVecQ4_0, so results are bit-identical
+// to per-token MatVecQ4_0. (Decoding interleaved with the dot scored ~2x
+// slower at tokens>=11: the token-inner loop re-slices x per element.)
+func MatMulQ4_0Parallel(dst []float32, w []byte, x []float32, tokens, rows, cols, workers int) error {
+	if tokens <= 0 || rows <= 0 || cols <= 0 || cols%Q4_0BlockValues != 0 {
+		return fmt.Errorf("%w: tokens %d rows %d cols %d (cols must be a positive multiple of %d)", ErrLayout, tokens, rows, cols, Q4_0BlockValues)
+	}
+	blocksPerRow := cols / Q4_0BlockValues
+	rowBytes := blocksPerRow * Q4_0BlockBytes
+	if len(w) != rows*rowBytes {
+		return fmt.Errorf("%w: weights %d bytes, want %d", ErrLayout, len(w), rows*rowBytes)
+	}
+	if len(x) != tokens*cols {
+		return fmt.Errorf("%w: x %d elements, want %d", ErrLayout, len(x), tokens*cols)
+	}
+	if len(dst) != tokens*rows {
+		return fmt.Errorf("%w: dst %d elements, want %d", ErrLayout, len(dst), tokens*rows)
+	}
+	if tokens == 1 {
+		return MatVecQ4_0(dst, w, x, rows, cols)
+	}
+	runRows(rows, tokens*rows*cols, workers, func(start, end int) {
+		scratch := make([]float32, cols)
+		for i := start; i < end; i++ {
+			// Lengths are prevalidated above, so this cannot fail.
+			_ = DequantQ4_0(scratch, w[i*rowBytes:(i+1)*rowBytes])
+			for t := 0; t < tokens; t++ {
+				xt := x[t*cols : (t+1)*cols]
+				var s float32
+				for blk := 0; blk < blocksPerRow; blk++ {
+					lo := blk * Q4_0BlockValues
+					sb, xb := scratch[lo:], xt[lo:]
+					for j := 0; j < 16; j++ {
+						s += sb[j] * xb[j]
+						s += sb[j+16] * xb[j+16]
+					}
+				}
+				dst[t*rows+i] = s
 			}
 		}
-		dst[i] = sum
-	}
+	})
 	return nil
 }
 

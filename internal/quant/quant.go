@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 
 	"faust/internal/tensor"
 )
@@ -130,19 +131,73 @@ func MatVecQ8_0(dst []float32, w []byte, x []float32, rows, cols int) error {
 	}
 	rowBytes := blocksPerRow * Q8_0BlockBytes
 	for i := 0; i < rows; i++ {
-		row := w[i*rowBytes : (i+1)*rowBytes]
-		var sum float32
-		for blk := 0; blk < blocksPerRow; blk++ {
-			b := row[blk*Q8_0BlockBytes:]
-			d := F16ToF32(binary.LittleEndian.Uint16(b))
-			xb := x[blk*Q8_0BlockValues:]
-			for j := 0; j < Q8_0BlockValues; j++ {
-				sum += d * float32(int8(b[2+j])) * xb[j]
-			}
-		}
-		dst[i] = sum
+		dst[i] = dotQ8_0Row(w[i*rowBytes:(i+1)*rowBytes], x)
 	}
 	return nil
+}
+
+func dotQ8_0Row(row []byte, x []float32) float32 {
+	var sum float32
+	blocks := len(row) / Q8_0BlockBytes
+	for blk := 0; blk < blocks; blk++ {
+		b := row[blk*Q8_0BlockBytes:]
+		d := F16ToF32(binary.LittleEndian.Uint16(b))
+		xb := x[blk*Q8_0BlockValues:]
+		for j := 0; j < Q8_0BlockValues; j++ {
+			sum += d * float32(int8(b[2+j])) * xb[j]
+		}
+	}
+	return sum
+}
+
+// MatVecQ8_0Parallel splits output rows across workers; per-element sums
+// are identical to MatVecQ8_0.
+func MatVecQ8_0Parallel(dst []float32, w []byte, x []float32, rows, cols, workers int) error {
+	if rows <= 0 || cols <= 0 || cols%Q8_0BlockValues != 0 {
+		return fmt.Errorf("%w: rows %d, cols %d (cols must be a positive multiple of %d)", ErrLayout, rows, cols, Q8_0BlockValues)
+	}
+	blocksPerRow := cols / Q8_0BlockValues
+	wantW := rows * blocksPerRow * Q8_0BlockBytes
+	if len(w) != wantW {
+		return fmt.Errorf("%w: weights %d bytes, want %d", ErrLayout, len(w), wantW)
+	}
+	if len(x) != cols {
+		return fmt.Errorf("%w: x %d elements, want %d", ErrLayout, len(x), cols)
+	}
+	if len(dst) != rows {
+		return fmt.Errorf("%w: dst %d elements, want %d", ErrLayout, len(dst), rows)
+	}
+	rowBytes := blocksPerRow * Q8_0BlockBytes
+	runRows(rows, rows*cols, workers, func(start, end int) {
+		for i := start; i < end; i++ {
+			dst[i] = dotQ8_0Row(w[i*rowBytes:(i+1)*rowBytes], x)
+		}
+	})
+	return nil
+}
+
+// minParallelWork is the element count below which goroutine fan-out costs
+// more than it saves (mirrors kern.parallelMinWork).
+const minParallelWork = 1 << 18
+
+// runRows calls fn over disjoint [start,end) row ranges, in parallel when
+// totalWork is large enough. Ranges are written by one goroutine each.
+func runRows(rows, totalWork, workers int, fn func(start, end int)) {
+	if workers <= 1 || totalWork < minParallelWork || rows < workers {
+		fn(0, rows)
+		return
+	}
+	per := (rows + workers - 1) / workers
+	var wg sync.WaitGroup
+	for start := 0; start < rows; start += per {
+		end := min(start+per, rows)
+		wg.Add(1)
+		go func(start, end int) {
+			defer wg.Done()
+			fn(start, end)
+		}(start, end)
+	}
+	wg.Wait()
 }
 
 // DefaultRegistry is the process-wide codec table used by importers.

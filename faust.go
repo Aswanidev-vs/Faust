@@ -202,20 +202,43 @@ func loadGGUF(path string) (*Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer g.Close()
 	cfg, err := configFromGGUF(g)
 	if err != nil {
+		_ = g.Close()
 		return nil, err
 	}
 	bpe, err := tokenizerFromGGUF(g)
 	if err != nil {
+		_ = g.Close()
 		return nil, err
 	}
 	sm, err := session.LoadModel(cfg, g)
 	if err != nil {
+		// session.LoadModel closed g before returning; do not close again.
 		return nil, err
 	}
 	return &Model{sm: sm, bpe: bpe}, nil
+}
+
+// safetensorsOwnedStore wraps a safetensors store and the mmap it borrows,
+// closing the store first and the mapping second.
+type safetensorsOwnedStore struct {
+	st     format.Store // the safetensors store
+	mapped *mmapx.File  // mapping returned by mmapx.Open
+}
+
+func (s safetensorsOwnedStore) Names() []string { return s.st.Names() }
+
+func (s safetensorsOwnedStore) Weight(name string) (format.Weight, bool) {
+	return s.st.Weight(name)
+}
+
+func (s safetensorsOwnedStore) Close() error {
+	err := s.st.Close()
+	if cerr := s.mapped.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 func loadSafetensors(path string, budget int64) (*Model, error) {
@@ -244,13 +267,15 @@ func loadSafetensors(path string, budget int64) (*Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer mapped.Close()
 	st, err := safetensors.Open(mapped.Bytes())
 	if err != nil {
+		_ = mapped.Close()
 		return nil, err
 	}
-	sm, err := session.LoadModel(cfg, st)
+	owned := safetensorsOwnedStore{st: st, mapped: mapped}
+	sm, err := session.LoadModel(cfg, owned)
 	if err != nil {
+		// session.LoadModel closed owned (st, then mapped) before returning.
 		return nil, err
 	}
 	return &Model{sm: sm, bpe: bpe}, nil
@@ -475,8 +500,14 @@ func (m *Model) Close() error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
 	m.closed = true
-	return nil
+	if m.sm == nil {
+		return nil
+	}
+	return m.sm.Close()
 }
 
 // NewSession creates an independent decode session over m.

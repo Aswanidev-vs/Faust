@@ -177,6 +177,11 @@ func (s *Session) Fork() (*Session, error) {
 	child.kv.Close() // unused empty cache from NewSession
 	child.kv = forked
 	child.pos = s.pos
+	for li := range child.convStates {
+		if s.convStates[li] != nil {
+			copy(child.convStates[li], s.convStates[li])
+		}
+	}
 	return child, nil
 }
 
@@ -191,6 +196,9 @@ func (s *Session) Reset() {
 		s.kv = kv
 	}
 	s.pos = 0
+	for li := range s.convStates {
+		clear(s.convStates[li])
+	}
 	// Reseed so a reset sequence is reproducible with the same sampling seed.
 	s.rng = rand.New(rand.NewSource(s.sampling.Seed))
 }
@@ -317,7 +325,9 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 	}
 	m := s.m
 	pos := s.pos
-	copy(s.x, m.emb[tokenID*m.hidden:(tokenID+1)*m.hidden])
+	if err := m.emb.EmbRow(s.x, tokenID, m.hidden); err != nil {
+		return nil, fmt.Errorf("session: embedding: %w", err)
+	}
 	theta := m.cfg.RopeTheta
 	if theta == 0 {
 		theta = 10000
@@ -366,7 +376,6 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 		if err := kern.Attention(s.attn, s.q, s.kScr, s.vScr, s.scores, m.heads, m.kvHeads, m.headDim, pos+1); err != nil {
 			return nil, fmt.Errorf("session: layer %d attention: %w", li, err)
 		}
-		s.args[0], s.args[1] = lw.o, s.attn
 		if err := s.matvec(s.aux[:m.hidden], lw.o, s.attn, m.hidden, m.hidden); err != nil {
 			return nil, fmt.Errorf("session: layer %d o: %w", li, err)
 		}
@@ -393,7 +402,6 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 		if err := kern.ScalarMul(s.mid, s.args[:2], kern.Attrs{}); err != nil {
 			return nil, fmt.Errorf("session: layer %d mul: %w", li, err)
 		}
-		s.args[0], s.args[1] = lw.down, s.mid
 		if err := s.matvec(s.aux[:m.hidden], lw.down, s.mid, m.hidden, m.inter); err != nil {
 			return nil, fmt.Errorf("session: layer %d down: %w", li, err)
 		}
@@ -407,10 +415,9 @@ func (s *Session) step(tokenID int) ([]float32, error) {
 		return nil, fmt.Errorf("session: final rmsnorm: %w", err)
 	}
 	head := m.lmHead
-	if head == nil {
+	if head.IsZero() {
 		head = m.emb
 	}
-	s.args[0], s.args[1] = head, s.h
 	if err := s.matvec(s.logits, head, s.h, m.vocab, m.hidden); err != nil {
 		return nil, fmt.Errorf("session: lm head: %w", err)
 	}
@@ -460,15 +467,10 @@ func (s *Session) kvCosSin() ([]float32, []float32) {
 	return s.cosK, s.sinK
 }
 
-// matvec runs one matrix-vector product, splitting rows across workers when
-// the session was tuned for parallelism. The result is bit-identical either
-// way up to the kernel's documented float reordering.
-func (s *Session) matvec(dst, w, in []float32, rows, cols int) error {
-	s.args[0], s.args[1] = w, in
-	if s.threads > 1 {
-		return kern.MatVecParallel(dst, w, in, rows, cols, s.threads)
-	}
-	return kern.MatVecDot(dst, s.args[:2], kern.Attrs{Rows: rows, Cols: cols})
+// matvec runs one matrix-vector product. The session's worker count selects
+// row parallelism inside the fused kernel; results are unchanged.
+func (s *Session) matvec(dst []float32, w matWeight, in []float32, rows, cols int) error {
+	return w.MatVec(dst, in, rows, cols, s.threads)
 }
 
 // CountTokens returns the token count of text under the session's BPE. It

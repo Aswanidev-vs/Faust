@@ -7,7 +7,15 @@ import (
 	"faust/internal/format/hfconfig"
 )
 
-func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
+func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (m *Model, err error) {
+	defer func() {
+		if err != nil {
+			m = nil
+			if store != nil {
+				_ = store.Close()
+			}
+		}
+	}()
 	hidden := cfg.HiddenSize
 	if hidden <= 0 || cfg.NumAttentionHeads <= 0 || hidden%cfg.NumAttentionHeads != 0 {
 		return nil, fmt.Errorf("session: hidden_size %d not divisible by num_attention_heads %d", hidden, cfg.NumAttentionHeads)
@@ -23,8 +31,9 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 	if headDim <= 0 {
 		headDim = hidden / cfg.NumAttentionHeads
 	}
-	m := &Model{
+	m = &Model{
 		modelType:     "lfm3",
+		store:         store,
 		cfg:           cfg,
 		hidden:        hidden,
 		inter:         cfg.IntermediateSize,
@@ -68,11 +77,11 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 	if cfg.VocabSize > 0 && cfg.VocabSize != m.vocab {
 		// allow
 	}
-	emb, err := weightToF32(embW)
+	embMw, err := matWeightFrom(embW)
 	if err != nil {
 		return nil, fmt.Errorf("session: embedding: %w", err)
 	}
-	m.emb = emb
+	m.emb = embMw
 
 	fn, err := lookup(store, []string{"model.norm.weight", "output_norm.weight"})
 	if err != nil {
@@ -85,7 +94,7 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 	m.finalNorm = finalNorm
 
 	if w, ok := lookupOK(store, []string{"lm_head.weight", "output.weight"}); ok {
-		lh, err := weightToF32(w)
+		lh, err := matWeightFrom(w)
 		if err == nil {
 			m.lmHead = lh
 		}
@@ -141,7 +150,7 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 			if err != nil {
 				return nil, err
 			}
-			q, err := weightToF32(qw)
+			q, err := matWeightFrom(qw)
 			if err != nil {
 				return nil, err
 			}
@@ -150,7 +159,7 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 			if err != nil {
 				return nil, err
 			}
-			k, err := weightToF32(kw)
+			k, err := matWeightFrom(kw)
 			if err != nil {
 				return nil, err
 			}
@@ -159,7 +168,7 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 			if err != nil {
 				return nil, err
 			}
-			v, err := weightToF32(vw)
+			v, err := matWeightFrom(vw)
 			if err != nil {
 				return nil, err
 			}
@@ -168,7 +177,7 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 			if err != nil {
 				return nil, err
 			}
-			o, err := weightToF32(ow)
+			o, err := matWeightFrom(ow)
 			if err != nil {
 				return nil, err
 			}
@@ -189,7 +198,7 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 			}
 			if m.useAttnGate {
 				if gw, ok := lookupOK(store, []string{fmt.Sprintf("blk.%d.attn_gate.weight", li)}); ok {
-					gp, err := weightToF32(gw)
+					gp, err := matWeightFrom(gw)
 					if err != nil {
 						return nil, err
 					}
@@ -205,14 +214,14 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 				lw.convW = cv
 			}
 			if ip, ok := lookupOK(store, []string{fmt.Sprintf("blk.%d.shortconv.in_proj.weight", li)}); ok {
-				iv, err := weightToF32(ip)
+				iv, err := matWeightFrom(ip)
 				if err != nil {
 					return nil, err
 				}
 				lw.inProj = iv
 			}
 			if op, ok := lookupOK(store, []string{fmt.Sprintf("blk.%d.shortconv.out_proj.weight", li)}); ok {
-				ov, err := weightToF32(op)
+				ov, err := matWeightFrom(op)
 				if err != nil {
 					return nil, err
 				}
@@ -224,7 +233,7 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 		if err != nil {
 			return nil, err
 		}
-		gate, err := weightToF32(gw)
+		gate, err := matWeightFrom(gw)
 		if err != nil {
 			return nil, err
 		}
@@ -233,7 +242,7 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 		if err != nil {
 			return nil, err
 		}
-		up, err := weightToF32(uw)
+		up, err := matWeightFrom(uw)
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +251,7 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 		if err != nil {
 			return nil, err
 		}
-		down, err := weightToF32(dw)
+		down, err := matWeightFrom(dw)
 		if err != nil {
 			return nil, err
 		}
@@ -250,5 +259,6 @@ func loadLFM3Model(cfg *hfconfig.Config, store format.Store) (*Model, error) {
 
 		m.layers[li] = lw
 	}
+	prefaultStore(store)
 	return m, nil
 }

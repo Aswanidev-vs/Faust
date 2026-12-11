@@ -232,6 +232,17 @@ func (m *Model) Weights() []format.Weight {
 	return out
 }
 
+// Prefault touches every mapped tensor page so the first inference pass
+// does not pay demand-paging stalls. It is a no-op after Close.
+func (m *Model) Prefault() {
+	if m == nil {
+		return
+	}
+	for _, mf := range m.maps {
+		mf.Prefault()
+	}
+}
+
 // Close unmaps the tensor data and closes the file. Weight Data slices are
 // invalid afterwards. Close is idempotent.
 func (m *Model) Close() error {
