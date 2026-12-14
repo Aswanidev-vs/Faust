@@ -97,10 +97,25 @@ Sampling flags (`--temp`, `--top-k`, `--top-p`, `--seed`) control generation as 
   is block-paged with refcounted copy-on-write sharing (`Session.Fork`). Arena over-cap,
   pool overflow and double-return are errors, never panics or unbounded growth.
 - **Zero-alloc hot paths:** every scalar kernel asserts `AllocsPerRun == 0`, as do the graph
-  executor, the Q8_0 fused kernel and the decode `Run` loop.
+  executor, the Go-tier quantized kernels and the decode `Run` loop. The optional native
+  (purego `SyscallN`) tier allows exactly 1 alloc per matvec for its argument slice.
 - **Performance:** measured on this host (Ryzen 5 5600H, 1024×1024 MatVec): scalar
-  2.01 ms → SIMD dot 0.71 ms (2.8×) → SIMD+4-worker 0.36 ms (5.6×). No end-to-end claim is
-  made until the B11 harness archives a Faust-vs-llama.cpp run (see `phase.md`).
+  2.01 ms → SIMD dot 0.71 ms (2.8×) → SIMD+4-worker 0.36 ms (5.6×). Quantized decode uses
+  llama.cpp-style integer vec_dot kernels (activations quantized once to Q8_0/Q8_K int8
+  blocks, weights dotted via AVX2 `maddubs` — see `internal/quant/q8act.go` and
+  `internal/native/csrc/faustkern.c`, build with `make native`): Q4_0 7680×2048 matvec
+  3.63 ms → 1.76 ms single-thread, 0.53 ms at 8 workers; end-to-end on the bundled
+  LFM3-1.7B-Q4_0: 2.2 tok/s → 13.2 tok/s decode at default settings (pure-Go fallback:
+  1.3 tok/s). No Faust-vs-llama.cpp B11 claim is made until that harness archives a run
+  against the external binary (see `phase.md`).
+- **GPU offload (optional, Vulkan):** build with `-tags faust_vulkan` (needs a C toolchain
+  for the go-vk binding) and run with `--gpu-layers N` (`-1` = last layers fitting the
+  VRAM budget, output matrix included; weights stay mmap'd on CPU and get a device-local
+  copy). Measured on this host's GTX 1650: decode ~11 tok/s vs CPU ~15–27 tok/s, prompt
+  processing ~17 vs ~15–31 tok/s — i.e. offload is currently **not** a throughput win here
+  (per-matvec submit overhead + ALU-bound in-shader unpack; activations are device-local
+  with host staging copies, weights are uploaded packed). It is the correct plumbing for
+  stronger GPUs and future graph-batched submission; CPU remains the default placement.
 - **Goroutines:** the engine has exactly one spawn site (parallel MatVec row split), and
   every worker is joined before return; goleak runs in the kernel package's `TestMain`, so
   any leak fails the suite. Sessions are not goroutine-safe by design: one `Session` per
@@ -110,7 +125,8 @@ Sampling flags (`--temp`, `--top-k`, `--top-p`, `--seed`) control generation as 
   `faust.WithContextLength(n)`, `faust.WithThreads(n)`, `faust.WithKVBlockTokens(n)`.
   CLI: `faust run model.gguf --threads 8 --block-tokens 16 --context 4096
   --memory-budget 2147483648 --gc-percent 200`. Tuning never changes generated tokens
-  (invariant-tested); defaults keep single-threaded, GC-on behavior.
+  (invariant-tested); the thread default is all logical CPUs capped at 16 (like
+  llama.cpp's decode threadpool), GC always on.
 - **Don't know what to pick?** `faust tune model.gguf` prints the machine/model facts,
   estimates KV-cache and scratch sizes for a context, and ends with a ready-to-paste
   `faust run` flag line. Every number is either from the model metadata or a labeled

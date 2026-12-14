@@ -13,6 +13,7 @@ import (
 	"faust"
 	"faust/internal/format"
 	"faust/internal/format/fixture"
+	"faust/internal/hw"
 	"github.com/abrander/gguf"
 )
 
@@ -164,8 +165,15 @@ func TestLoadErrors(t *testing.T) {
 	if _, err := eng.LoadModel(context.Background(), pickle); !errors.Is(err, format.ErrPickle) {
 		t.Fatalf("LoadModel(pickle) = %v, want ErrPickle", err)
 	}
-	if _, err := faust.Open(faust.WithBackend(faust.BackendVulkan)); err == nil {
-		t.Fatal("Open accepted a forced Vulkan backend with no probe")
+	// Forced-Vulkan Open must fail exactly when no probe is registered
+	// (default build) and succeed when the faust_vulkan build registered
+	// one at init.
+	if _, verr := hw.VulkanDevices(); verr != nil {
+		if _, err := faust.Open(faust.WithBackend(faust.BackendVulkan)); err == nil {
+			t.Fatal("Open accepted a forced Vulkan backend with no probe")
+		}
+	} else if _, err := faust.Open(faust.WithBackend(faust.BackendVulkan)); err != nil {
+		t.Fatalf("Open rejected forced Vulkan with a registered probe: %v", err)
 	}
 	if _, err := faust.Open(faust.WithMemoryBudget(0)); err == nil {
 		t.Fatal("Open accepted a zero memory budget")

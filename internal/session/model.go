@@ -63,8 +63,9 @@ type layerWeights struct {
 // models are never expanded to F32 at load.
 type matWeight struct {
 	dtype tensor.DType
-	q     []byte    // raw quantized bytes when dtype != tensor.F32; aliases the store's Data
-	w     []float32 // F32 data when dtype == tensor.F32
+	q     []byte          // raw quantized bytes when dtype != tensor.F32; aliases the store's Data
+	w     []float32       // F32 data when dtype == tensor.F32
+	gpu   quant.GPUWeight // device-resident copy when offloaded; nil = CPU only
 }
 
 // IsZero reports an unset weight (absent optional weights).
@@ -74,6 +75,23 @@ func (m matWeight) IsZero() bool {
 
 // MatVec computes dst[i] = dot(W[i], in). workers<=1 selects scalar kernels.
 func (m matWeight) MatVec(dst, in []float32, rows, cols, workers int) error {
+	// GPU dispatch is single-dispatch (never row-split): session-level calls
+	// are sequential, so one session never issues concurrent GPU matvecs.
+	// A backend declining (false) falls through to the CPU kernels below.
+	if m.gpu != nil {
+		if b := quant.GPU(); b != nil {
+			handled := false
+			switch m.dtype {
+			case tensor.Q4_0:
+				handled = b.MatVecQ4_0(m.gpu, dst, in)
+			case tensor.Q6_K:
+				handled = b.MatVecQ6_K(m.gpu, dst, in)
+			}
+			if handled {
+				return nil
+			}
+		}
+	}
 	switch m.dtype {
 	case tensor.F32:
 		return kern.MatVecParallel(dst, m.w, in, rows, cols, workers)
@@ -103,24 +121,59 @@ func (m matWeight) MatMul(dst, in []float32, tokens, rows, cols, workers int) er
 	case tensor.F32:
 		return kern.MatMulParallel(dst, m.w, in, tokens, rows, cols, workers)
 	case tensor.Q4_0:
+		if m.gpu != nil {
+			// GPU-resident weights: prefill must not bypass MatVec's GPU
+			// dispatch into the CPU quant kernels. One backend MatMul
+			// dispatch covers all tokens (weights stay in VRAM);
+			// a declined dispatch falls back to per-token GPU matvecs.
+			if rows <= 0 || cols <= 0 || tokens <= 0 {
+				return fmt.Errorf("matWeight: MatMul: tokens %d rows %d cols %d must be positive", tokens, rows, cols)
+			}
+			if len(in) != tokens*cols {
+				return fmt.Errorf("matWeight: MatMul: in %d elements, want %d", len(in), tokens*cols)
+			}
+			if len(dst) != tokens*rows {
+				return fmt.Errorf("matWeight: MatMul: dst %d elements, want %d", len(dst), tokens*rows)
+			}
+			if b := quant.GPU(); b != nil && tokens > 1 && b.MatMulQ4_0(m.gpu, dst, in, tokens, rows, cols) {
+				return nil
+			}
+			for t := 0; t < tokens; t++ {
+				if err := m.MatVec(dst[t*rows:(t+1)*rows], in[t*cols:(t+1)*cols], rows, cols, workers); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		return quant.MatMulQ4_0Parallel(dst, m.q, in, tokens, rows, cols, workers)
 	case tensor.Q8_0, tensor.Q6_K:
-		if rows <= 0 || cols <= 0 {
-			return fmt.Errorf("matWeight: MatMul: rows %d cols %d must be positive", rows, cols)
+		if rows <= 0 || cols <= 0 || tokens <= 0 {
+			return fmt.Errorf("matWeight: MatMul: tokens %d rows %d cols %d must be positive", tokens, rows, cols)
 		}
-		// Batched Q8_0/Q6_K kernels are a later addition; dequantize once,
-		// then reuse the F32 batched kernel.
-		tmp := make([]float32, rows*cols)
-		var err error
-		if m.dtype == tensor.Q8_0 {
-			err = quant.DequantQ8_0(tmp, m.q)
-		} else {
-			err = quant.DequantQ6_K(tmp, m.q)
+		if len(in) != tokens*cols {
+			return fmt.Errorf("matWeight: MatMul: in %d elements, want %d", len(in), tokens*cols)
 		}
-		if err != nil {
-			return fmt.Errorf("matWeight: MatMul: %w", err)
+		if len(dst) != tokens*rows {
+			return fmt.Errorf("matWeight: MatMul: dst %d elements, want %d", len(dst), tokens*rows)
 		}
-		return kern.MatMulParallel(dst, tmp, in, tokens, rows, cols, workers)
+		// Batched prefill runs the per-token integer vec_dot, re-reading
+		// the packed weights per token. The previous path dequantized
+		// the whole matrix to a fresh F32 copy on every call (tens of
+		// MB per matrix per chunk), which costs far more traffic and
+		// allocation than re-reading the compressed bytes; a tiled
+		// GEMM kernel is the future optimization (llama.cpp sgemm).
+		// GPU-resident Q6_K weights use the single-dispatch GPU matmul.
+		if m.dtype == tensor.Q6_K && m.gpu != nil && tokens > 1 {
+			if b := quant.GPU(); b != nil && b.MatMulQ6_K(m.gpu, dst, in, tokens, rows, cols) {
+				return nil
+			}
+		}
+		for t := 0; t < tokens; t++ {
+			if err := m.MatVec(dst[t*rows:(t+1)*rows], in[t*cols:(t+1)*cols], rows, cols, workers); err != nil {
+				return err
+			}
+		}
+		return nil
 	default:
 		return fmt.Errorf("matWeight: unsupported dtype %s", m.dtype)
 	}
@@ -262,6 +315,7 @@ func (m *Model) Close() error {
 		return nil
 	}
 	m.closeOnce.Do(func() {
+		m.releaseGPUWeights()
 		if m.store != nil {
 			m.closeErr = m.store.Close()
 		}

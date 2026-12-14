@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"faust/internal/kern"
+	"faust/internal/native"
 	"faust/internal/quant"
 	"faust/internal/tensor"
 )
@@ -73,14 +74,37 @@ func TestMatVecQ4_0MatchesDequantThenScalar(t *testing.T) {
 	if err := kern.ScalarMatVec(want, [][]float32{dq, x}, kern.Attrs{Rows: rows, Cols: cols}); err != nil {
 		t.Fatal(err)
 	}
+	// Activations are quantized to 8-bit blocks (error <= max|x_blk|/254
+	// per element), so the got-vs-oracle diff is bounded deterministically
+	// by sum over blocks of (max|x_blk|/254) * sum|w_blk|; a kernel bug
+	// (wrong code, wrong scale) exceeds it by orders of magnitude.
 	for i := range want {
+		var bound float64
+		for blk := 0; blk < blocksPerRow; blk++ {
+			var maxX, sumW float64
+			for j := 0; j < quant.Q4_0BlockValues; j++ {
+				idx := blk*quant.Q4_0BlockValues + j
+				if a := math.Abs(float64(x[idx])); a > maxX {
+					maxX = a
+				}
+				sumW += math.Abs(float64(dq[i*cols+idx]))
+			}
+			bound += maxX / 254 * sumW
+		}
 		scale := math.Max(1, math.Abs(float64(want[i])))
-		if diff := math.Abs(float64(got[i] - want[i])); diff > 1e-4*scale {
-			t.Fatalf("MatVecQ4_0[%d] = %g, want %g", i, got[i], want[i])
+		if diff := math.Abs(float64(got[i] - want[i])); diff > bound+1e-4*scale {
+			t.Fatalf("MatVecQ4_0[%d] = %g, want %g (diff %g > bound %g)", i, got[i], want[i], diff, bound)
 		}
 	}
-	if allocs := testing.AllocsPerRun(100, func() { _ = quant.MatVecQ4_0(got, w, x, rows, cols) }); allocs != 0 {
-		t.Errorf("MatVecQ4_0 allocs = %g, want 0", allocs)
+	// The pure-Go tier is allocation-free. The native tier makes one
+	// purego.SyscallN call per matvec, whose variadic argument slice is
+	// the single allowed allocation.
+	wantAllocs := 0.0
+	if native.Available() {
+		wantAllocs = 1
+	}
+	if allocs := testing.AllocsPerRun(100, func() { _ = quant.MatVecQ4_0(got, w, x, rows, cols) }); allocs != wantAllocs {
+		t.Errorf("MatVecQ4_0 allocs = %g, want %g", allocs, wantAllocs)
 	}
 }
 

@@ -85,9 +85,24 @@ func TestQ6KMatVecMatchesDequant(t *testing.T) {
 	if err := quant.MatVecQ6_KParallel(got, w, x, rows, cols, 4); err != nil {
 		t.Fatal(err)
 	}
+	// Deterministic activation-quantization bound with 256-value Q8_K
+	// blocks (see q4_0_test): error <= sum_super (max|x_super|/254) *
+	// sum|w_super|.
 	for i := range want {
-		if math.Abs(float64(got[i]-want[i])) > 1e-3*math.Max(1, math.Abs(float64(want[i]))) {
-			t.Fatalf("Q6_K matvec par [%d] = %g, want %g", i, got[i], want[i])
+		var bound float64
+		for blk := 0; blk < blocks; blk++ {
+			var maxX, sumW float64
+			for j := 0; j < quant.Q6_KBlockValues; j++ {
+				idx := blk*quant.Q6_KBlockValues + j
+				if a := math.Abs(float64(x[idx])); a > maxX {
+					maxX = a
+				}
+				sumW += math.Abs(float64(deq[i*cols+idx]))
+			}
+			bound += maxX / 254 * sumW
+		}
+		if math.Abs(float64(got[i]-want[i])) > bound+1e-3*math.Max(1, math.Abs(float64(want[i]))) {
+			t.Fatalf("Q6_K matvec par [%d] = %g, want %g (bound %g)", i, got[i], want[i], bound)
 		}
 	}
 	scalar := make([]float32, rows)

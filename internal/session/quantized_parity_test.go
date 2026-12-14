@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"testing"
 
 	"faust/internal/format"
@@ -11,6 +12,38 @@ import (
 	"faust/internal/quant"
 	"faust/internal/tensor"
 )
+
+// assertCloseLogitsQuant compares F32 reference logits (a) against
+// quantized-kernel logits (b). The kernels quantize activations to 8-bit
+// blocks (llama.cpp's vec_dot scheme, ARCH §7.3), an approximation worth
+// ~1% relative per matvec that compounds through layers, so the 1e-4
+// absolute tolerance used for F32-vs-F32 parity cannot hold. The bound
+// here is relative to the logit SCALE (max |logit|), not per-logit: a
+// logit near zero legitimately carries large relative error. Measured
+// on this fixture (hidden=32, so one quantization block spans a whole
+// activation vector — the worst case; real models are far below it):
+// worst diff over 40 steps = 10.5% of scale. The 15%-of-scale bound
+// keeps margin over that while still catching wiring/shape/scale bugs,
+// which produce O(1)-of-scale logit changes; kernel-level exactness
+// against the dequantized oracle is asserted in internal/quant and
+// internal/native with deterministic quantization-error bounds.
+func assertCloseLogitsQuant(t *testing.T, stage string, a, b []float32) {
+	t.Helper()
+	if len(a) != len(b) {
+		t.Fatalf("%s: len %d vs %d", stage, len(a), len(b))
+	}
+	scale := 0.0
+	for _, v := range a {
+		if av := math.Abs(float64(v)); av > scale {
+			scale = av
+		}
+	}
+	for i := range a {
+		if tol := 0.02 + 0.15*scale; math.Abs(float64(a[i]-b[i])) > tol {
+			t.Fatalf("%s: logits[%d] = %g vs %g (tol %g, scale %g)", stage, i, b[i], a[i], tol, scale)
+		}
+	}
+}
 
 // qptDims are Q4_0-compatible tiny dims: every matmul cols value (hidden,
 // quiet head width, inter) is a multiple of 32 so the fused kernels accept
@@ -157,7 +190,7 @@ func TestQuantizedLFM3MatchesF32(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertCloseLogits(t, fmt.Sprintf("seq step %d", i), lf, lq)
+		assertCloseLogitsQuant(t, fmt.Sprintf("seq step %d", i), lf, lq)
 		refLogits = append([]float32(nil), lf...)
 	}
 
@@ -172,7 +205,7 @@ func TestQuantizedLFM3MatchesF32(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertCloseLogits(t, "quantized batched prefill vs f32 sequential", refLogits, lb)
+	assertCloseLogitsQuant(t, "quantized batched prefill vs f32 sequential", refLogits, lb)
 
 	// Greedy streams must be identical, also with worker threads.
 	greedy := func(m *Model, threads int) []int {
@@ -278,6 +311,6 @@ func TestQuantizedLlamaMatchesF32(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		assertCloseLogits(t, fmt.Sprintf("llama seq step %d", i), lf, lq)
+		assertCloseLogitsQuant(t, fmt.Sprintf("llama seq step %d", i), lf, lq)
 	}
 }

@@ -72,6 +72,7 @@ type engineOptions struct {
 	budget    int64
 	hasBudget bool
 	gcPercent int // 0 = default policy (200 with a budget, otherwise untouched)
+	gpuLayers int // 0 = unset/none (CPU only); -1 = all fitting the GPU budget; >0 = last N layers
 }
 
 // Option configures Open.
@@ -99,6 +100,36 @@ func WithMemoryBudget(bytes int64) Option {
 		o.budget, o.hasBudget = bytes, true
 		return nil
 	}
+}
+
+// WithGPUOffloadLayers offloads quantized layer weights to the GPU backend
+// at LoadModel time: -1 offloads as many layers as fit the GPU memory
+// budget, n > 0 offloads the last n layers (plus the output matrix, budget
+// permitting), and 0 (the default) keeps everything on the CPU. It errors
+// when no GPU backend is registered (build with -tags faust_vulkan).
+func WithGPUOffloadLayers(n int) Option {
+	return func(o *engineOptions) error {
+		if n < -1 {
+			return fmt.Errorf("faust: GPU offload layers must be >= -1, got %d", n)
+		}
+		o.gpuLayers = n
+		return nil
+	}
+}
+
+// applyOffload uploads GPU layers for m when configured. On error m is closed
+// (releasing any GPU handles and the underlying store session.LoadModel
+// retains) before the error is returned, so LoadModel never leaks a
+// half-offloaded model.
+func (o engineOptions) applyOffload(m *Model) error {
+	if o.gpuLayers == 0 || m == nil || m.sm == nil {
+		return nil
+	}
+	if _, _, err := m.sm.OffloadGPULayers(o.gpuLayers); err != nil {
+		_ = m.Close()
+		return err
+	}
+	return nil
 }
 
 // WithGCPercent overrides the heap growth target. The GC always stays on:
@@ -187,9 +218,23 @@ func (e *Engine) LoadModel(ctx context.Context, path string) (*Model, error) {
 	}
 	switch format.Sniff(head[:n]) {
 	case format.GGUF:
-		return loadGGUF(path)
+		m, err := loadGGUF(path)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.opts.applyOffload(m); err != nil {
+			return nil, err
+		}
+		return m, nil
 	case format.Safetensors:
-		return loadSafetensors(path, e.opts.budget)
+		m, err := loadSafetensors(path, e.opts.budget)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.opts.applyOffload(m); err != nil {
+			return nil, err
+		}
+		return m, nil
 	case format.Pickle:
 		return nil, fmt.Errorf("faust: %q: %w (convert .pt/.bin offline first)", path, format.ErrPickle)
 	default:
@@ -584,7 +629,8 @@ func WithSampling(s Sampling) SessionOption {
 }
 
 // WithThreads sets decode worker count (>1 splits wide MatVec rows across
-// goroutines). Tuning changes speed and memory only, never generated tokens.
+// goroutines; the default when unset is all logical CPUs capped at 16).
+// Tuning changes speed and memory only, never generated tokens.
 func WithThreads(n int) SessionOption {
 	return func(o *sessionOptions) error {
 		if n <= 0 {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"faust/internal/hw"
+	"faust/internal/quant"
 	vk "github.com/bbredesen/go-vk"
 )
 
@@ -15,8 +16,22 @@ import (
 type Probe struct{}
 
 // Register installs Probe into the internal/hw facade. It errors when a probe
-// is already registered (hw rejects silent replacement).
-func Register() error { return hw.RegisterVulkanProbe(Probe{}) }
+// is already registered (hw rejects silent replacement), and in that case it
+// returns before touching GPU-backend registration.
+//
+// On probe success it also installs a lazy Vulkan GPU backend into quant.
+// GPU registration failure is deliberately NOT propagated: the probe stays
+// registered (so `faust devices` keeps working) and the CPU kernels remain
+// the fallback, so a second live GPU backend (e.g. one installed by a test)
+// must not make Register — and thus device enumeration — fail. Only a probe
+// registration failure is returned, preserving the previous semantics.
+func Register() error {
+	if err := hw.RegisterVulkanProbe(Probe{}); err != nil {
+		return err
+	}
+	_ = quant.RegisterGPUBackend(NewGPUBackend())
+	return nil
+}
 
 // Devices lists the physical devices visible to the loader.
 func (Probe) Devices() ([]hw.GPUInfo, error) {

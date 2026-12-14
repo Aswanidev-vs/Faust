@@ -8,7 +8,7 @@ ARGS  ?= --help
 BIN   ?= bin
 MODEL ?=
 
-.PHONY: all fmt vet test test-race test-simd bench bench-b11 vulkan test-vulkan build build-cli run devices inspect clean
+.PHONY: all fmt vet test test-race test-simd bench bench-b11 vulkan test-vulkan build build-cli run devices inspect clean native shaders
 
 all: fmt test
 
@@ -73,3 +73,15 @@ inspect:
 clean:
 	if exist $(BIN) rmdir /s /q $(BIN)
 	if exist b11.json del b11.json
+
+# Vulkan compute shaders (embedded via go:embed; needs glslangValidator).
+# The .spv files are committed, so this is only needed after editing .comp.
+shaders:
+	glslangValidator -V internal/vkbackend/shaders/matvec_q4.comp -o internal/vkbackend/shaders/matvec_q4.spv
+	glslangValidator -V internal/vkbackend/shaders/matvec_q6.comp -o internal/vkbackend/shaders/matvec_q6.spv
+
+# Optional AVX2 quantized-matvec library (purego-loaded at runtime; the
+# engine falls back to pure-Go kernels when it is absent). Unix equivalent:
+#   gcc -O3 -mavx2 -mfma -mf16c -shared -fPIC -o internal/native/csrc/libfaustkern.so internal/native/csrc/faustkern.c
+native:
+	gcc -O3 -mavx2 -mfma -mf16c -shared -o internal/native/csrc/faustkern.dll internal/native/csrc/faustkern.c

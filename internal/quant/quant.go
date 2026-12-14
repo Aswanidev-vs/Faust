@@ -12,6 +12,7 @@ import (
 	"math"
 	"sync"
 
+	"faust/internal/native"
 	"faust/internal/tensor"
 )
 
@@ -111,9 +112,9 @@ func DequantQ8_0(dst []float32, src []byte) error {
 
 // MatVecQ8_0 is the fused weight-side kernel: dst[i] = dot(dequant(row i), x).
 // w holds rows*cols weights (rows*cols/32 Q8_0 blocks), x is cols float32 and
-// dst rows. cols must be a multiple of 32. The activation side stays F32; the
-// llama.cpp Q8_1 activation quantization is a later optimization that this
-// scalar version deliberately does not claim (R1 §3.1).
+// dst rows. cols must be a multiple of 32. Activations are quantized to Q8_0
+// blocks once and dotted in integer arithmetic (see q8act.go); the AVX2
+// native kernel is used when available.
 func MatVecQ8_0(dst []float32, w []byte, x []float32, rows, cols int) error {
 	if rows <= 0 || cols <= 0 || cols%Q8_0BlockValues != 0 {
 		return fmt.Errorf("%w: rows %d, cols %d (cols must be a positive multiple of %d)", ErrLayout, rows, cols, Q8_0BlockValues)
@@ -129,28 +130,20 @@ func MatVecQ8_0(dst []float32, w []byte, x []float32, rows, cols int) error {
 	if len(dst) != rows {
 		return fmt.Errorf("%w: dst %d elements, want %d", ErrLayout, len(dst), rows)
 	}
+	if native.Q8_0MatVec(dst, w, x, rows, cols) {
+		return nil
+	}
 	rowBytes := blocksPerRow * Q8_0BlockBytes
+	act, hold := getQ8(blocksPerRow)
+	defer putQ8(hold)
+	quantizeQ8_0(x, act)
 	for i := 0; i < rows; i++ {
-		dst[i] = dotQ8_0Row(w[i*rowBytes:(i+1)*rowBytes], x)
+		dst[i] = dotQ8_0RowQ8(w[i*rowBytes:(i+1)*rowBytes], act)
 	}
 	return nil
 }
 
-func dotQ8_0Row(row []byte, x []float32) float32 {
-	var sum float32
-	blocks := len(row) / Q8_0BlockBytes
-	for blk := 0; blk < blocks; blk++ {
-		b := row[blk*Q8_0BlockBytes:]
-		d := F16ToF32(binary.LittleEndian.Uint16(b))
-		xb := x[blk*Q8_0BlockValues:]
-		for j := 0; j < Q8_0BlockValues; j++ {
-			sum += d * float32(int8(b[2+j])) * xb[j]
-		}
-	}
-	return sum
-}
-
-// MatVecQ8_0Parallel splits output rows across workers; per-element sums
+// MatVecQ8_0Parallel splits output rows across workers; per-row results
 // are identical to MatVecQ8_0.
 func MatVecQ8_0Parallel(dst []float32, w []byte, x []float32, rows, cols, workers int) error {
 	if rows <= 0 || cols <= 0 || cols%Q8_0BlockValues != 0 {
@@ -168,9 +161,28 @@ func MatVecQ8_0Parallel(dst []float32, w []byte, x []float32, rows, cols, worker
 		return fmt.Errorf("%w: dst %d elements, want %d", ErrLayout, len(dst), rows)
 	}
 	rowBytes := blocksPerRow * Q8_0BlockBytes
+	if native.Available() {
+		runRows(rows, rows*cols, workers, func(start, end int) {
+			if native.Q8_0MatVec(dst[start:end], w[start*rowBytes:end*rowBytes], x, end-start, cols) {
+				return
+			}
+			// Unreachable with validated lengths; kept so a declined
+			// chunk still produces its rows.
+			act, hold := getQ8(blocksPerRow)
+			defer putQ8(hold)
+			quantizeQ8_0(x, act)
+			for i := start; i < end; i++ {
+				dst[i] = dotQ8_0RowQ8(w[i*rowBytes:(i+1)*rowBytes], act)
+			}
+		})
+		return nil
+	}
+	act, hold := getQ8(blocksPerRow)
+	defer putQ8(hold)
+	quantizeQ8_0(x, act)
 	runRows(rows, rows*cols, workers, func(start, end int) {
 		for i := start; i < end; i++ {
-			dst[i] = dotQ8_0Row(w[i*rowBytes:(i+1)*rowBytes], x)
+			dst[i] = dotQ8_0RowQ8(w[i*rowBytes:(i+1)*rowBytes], act)
 		}
 	})
 	return nil

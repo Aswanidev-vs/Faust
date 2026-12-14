@@ -24,6 +24,7 @@ import (
 	"faust/internal/format/safetensors"
 	"faust/internal/hw"
 	"faust/internal/mmapx"
+	"faust/internal/session"
 
 	"github.com/spf13/cobra"
 )
@@ -333,6 +334,7 @@ func newRunCmd() *cobra.Command {
 	var threads, blockTokens int
 	var memoryBudget int64
 	var gcPercent int
+	var gpuLayers int
 	var quiet bool
 	var think bool
 	var verbose bool
@@ -381,6 +383,9 @@ func newRunCmd() *cobra.Command {
 			}
 			if gcPercent > 0 {
 				engOpts = append(engOpts, faust.WithGCPercent(gcPercent))
+			}
+			if cmd.Flags().Changed("gpu-layers") {
+				engOpts = append(engOpts, faust.WithGPUOffloadLayers(gpuLayers))
 			}
 			eng, err := faust.Open(engOpts...)
 			if err != nil {
@@ -439,7 +444,7 @@ func newRunCmd() *cobra.Command {
 				// guessing which context/thread/memory policy applied.
 				effThreads := threads
 				if effThreads <= 0 {
-					effThreads = 1
+					effThreads = session.DefaultThreads()
 				}
 				effBlock := blockTokens
 				if effBlock <= 0 {
@@ -560,10 +565,11 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().IntVar(&sampling.TopK, "top-k", 40, "top-k filter (0 = disabled)")
 	cmd.Flags().Float64Var(&sampling.TopP, "top-p", 0.95, "top-p (nucleus) filter (1 = disabled)")
 	cmd.Flags().Int64Var(&sampling.Seed, "seed", 1, "random seed for reproducible sampling")
-	cmd.Flags().IntVar(&threads, "threads", 0, "MatVec worker count (0/1 = single-threaded)")
+	cmd.Flags().IntVar(&threads, "threads", 0, "MatVec worker count (0 = auto: NumCPU capped at 16; 1 = single-threaded)")
 	cmd.Flags().IntVar(&blockTokens, "block-tokens", 0, "KV cache block size in tokens (0 = default 16)")
 	cmd.Flags().Int64Var(&memoryBudget, "memory-budget", 0, "soft Go heap limit in bytes (0 = leave unset)")
 	cmd.Flags().IntVar(&gcPercent, "gc-percent", 0, "heap growth target override (0 = default policy)")
+	cmd.Flags().IntVar(&gpuLayers, "gpu-layers", 0, "GPU-offload last N layers (built with faust_vulkan; -1 = all fitting VRAM, 0 = CPU only)")
 	cmd.Flags().BoolVar(&quiet, "quiet", false, "suppress the effective-settings line on stderr")
 	cmd.Flags().BoolVar(&think, "think", true, "enable model thinking/reasoning output")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "print verbose diagnostics")

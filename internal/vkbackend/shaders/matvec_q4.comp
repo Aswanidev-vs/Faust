@@ -1,0 +1,105 @@
+#version 450
+
+layout(local_size_x = 256) in;
+
+layout(set = 0, binding = 0) readonly buffer Weights {
+    uint wdata[];
+};
+
+layout(set = 0, binding = 1) readonly buffer Acts {
+    vec4 act[];
+};
+
+layout(set = 0, binding = 2) writeonly buffer Dst {
+    float dst[];
+};
+
+layout(push_constant) uniform PushConstants {
+    uint cols;
+    uint rowBytes;
+    uint rowOffset;
+} pc;
+
+shared float sPart[256];
+
+// wordAt loads the 32-bit word containing byteOff (byteOff is even at
+// every call site: block sizes 18/210 are even, so a 2-byte read never
+// straddles a word boundary).
+uint wordAt(uint byteOff) {
+    return wdata[byteOff >> 2];
+}
+
+// halfAt loads the 2 bytes at even byteOff as a little-endian uint16.
+uint halfAt(uint byteOff) {
+    return (wordAt(byteOff) >> ((byteOff & 3u) * 8u)) & 0xffffu;
+}
+
+// bytes4 packs the 4 bytes starting at even byteOff into one uint.
+uint bytes4(uint byteOff) {
+    if ((byteOff & 3u) == 0u) {
+        return wordAt(byteOff);
+    }
+    return (wordAt(byteOff) >> 16) | (wordAt(byteOff + 4u) << 16);
+}
+
+float halfToFloat(uint h) {
+    uint sign = (h & 0x8000u) << 16;
+    uint exp = (h >> 10) & 0x1fu;
+    uint mant = h & 0x3ffu;
+    if (exp == 0u) {
+        if (mant == 0u) {
+            return uintBitsToFloat(sign);
+        }
+        uint e = 113u;
+        while ((mant & 0x400u) == 0u) {
+            mant <<= 1u;
+            e--;
+        }
+        mant &= 0x3ffu;
+        return uintBitsToFloat(sign | (e << 23) | (mant << 13));
+    }
+    if (exp == 31u) {
+        return uintBitsToFloat(sign | (0xffu << 23) | (mant << 13));
+    }
+    return uintBitsToFloat(sign | ((exp + 112u) << 23) | (mant << 13));
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint row = pc.rowOffset + gl_WorkGroupID.x;
+
+    // Each thread owns 4 consecutive values (one word load for both
+    // packed bytes, one vec4 activation load), striding by 1024.
+    float sum = 0.0;
+    for (uint idx = tid * 4u; idx < pc.cols; idx += 1024u) {
+        uint block = idx >> 5;
+        uint j = idx & 31u;
+        uint boff = row * pc.rowBytes + block * 18u;
+        float d = halfToFloat(halfAt(boff));
+        // Values j..j+3 are the same-side nibbles of qs[j..j+3] (low
+        // side) or qs[j-16..j-13] (high side): byte-spaced extracts.
+        uint qoff = boff + 2u + ((j & 16u) != 0u ? (j - 16u) : j);
+        uint w = bytes4(qoff);
+        uint shift = (j & 16u) != 0u ? 4u : 0u;
+        vec4 a = act[idx >> 2];
+        vec4 partial;
+        partial.x = float(int((w >> shift) & 15u) - 8);
+        partial.y = float(int((w >> (shift + 8u)) & 15u) - 8);
+        partial.z = float(int((w >> (shift + 16u)) & 15u) - 8);
+        partial.w = float(int((w >> (shift + 24u)) & 15u) - 8);
+        sum += d * dot(partial, a);
+    }
+
+    sPart[tid] = sum;
+    barrier();
+    for (uint stride = 128u; stride > 0u; stride >>= 1) {
+        if (tid < stride) {
+            sPart[tid] += sPart[tid + stride];
+        }
+        barrier();
+    }
+
+    if (tid == 0u) {
+        dst[row] = sPart[0];
+    }
+}

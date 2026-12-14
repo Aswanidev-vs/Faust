@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"faust/internal/native"
 	"faust/internal/tensor"
 )
 
@@ -56,29 +57,19 @@ func MatVecQ4_0(dst []float32, w []byte, x []float32, rows, cols int) error {
 		return fmt.Errorf("%w: dst %d elements, want %d", ErrLayout, len(dst), rows)
 	}
 	rowBytes := blocksPerRow * Q4_0BlockBytes
+	if native.Q4_0MatVec(dst, w, x, rows, cols) {
+		return nil
+	}
+	act, hold := getQ8(blocksPerRow)
+	defer putQ8(hold)
+	quantizeQ8_0(x, act)
 	for i := 0; i < rows; i++ {
-		dst[i] = dotQ4_0Row(w[i*rowBytes:(i+1)*rowBytes], x)
+		dst[i] = dotQ4_0RowQ8(w[i*rowBytes:(i+1)*rowBytes], act)
 	}
 	return nil
 }
 
-func dotQ4_0Row(row []byte, x []float32) float32 {
-	var sum float32
-	blocks := len(row) / Q4_0BlockBytes
-	for blk := 0; blk < blocks; blk++ {
-		b := row[blk*Q4_0BlockBytes:]
-		d := F16ToF32(binary.LittleEndian.Uint16(b))
-		xb := x[blk*Q4_0BlockValues:]
-		for j := 0; j < 16; j++ {
-			q := b[2+j]
-			sum += d * float32(int(q&0x0f)-8) * xb[j]
-			sum += d * float32(int(q>>4)-8) * xb[j+16]
-		}
-	}
-	return sum
-}
-
-// MatVecQ4_0Parallel splits output rows across workers; per-element sums
+// MatVecQ4_0Parallel splits output rows across workers; per-row results
 // are identical to MatVecQ4_0.
 func MatVecQ4_0Parallel(dst []float32, w []byte, x []float32, rows, cols, workers int) error {
 	if rows <= 0 || cols <= 0 || cols%Q4_0BlockValues != 0 {
@@ -96,20 +87,41 @@ func MatVecQ4_0Parallel(dst []float32, w []byte, x []float32, rows, cols, worker
 		return fmt.Errorf("%w: dst %d elements, want %d", ErrLayout, len(dst), rows)
 	}
 	rowBytes := blocksPerRow * Q4_0BlockBytes
+	if native.Available() {
+		runRows(rows, rows*cols, workers, func(start, end int) {
+			if native.Q4_0MatVec(dst[start:end], w[start*rowBytes:end*rowBytes], x, end-start, cols) {
+				return
+			}
+			// Unreachable with validated lengths; kept so a declined
+			// chunk still produces its rows.
+			act, hold := getQ8(blocksPerRow)
+			defer putQ8(hold)
+			quantizeQ8_0(x, act)
+			for i := start; i < end; i++ {
+				dst[i] = dotQ4_0RowQ8(w[i*rowBytes:(i+1)*rowBytes], act)
+			}
+		})
+		return nil
+	}
+	act, hold := getQ8(blocksPerRow)
+	defer putQ8(hold)
+	quantizeQ8_0(x, act)
 	runRows(rows, rows*cols, workers, func(start, end int) {
 		for i := start; i < end; i++ {
-			dst[i] = dotQ4_0Row(w[i*rowBytes:(i+1)*rowBytes], x)
+			dst[i] = dotQ4_0RowQ8(w[i*rowBytes:(i+1)*rowBytes], act)
 		}
 	})
 	return nil
 }
 
 // MatMulQ4_0Parallel is the batched prefill kernel:
-// dst[t*rows+i] = dot(dequant(row i), x[t*cols:(t+1)*cols]). Each weight
-// row is decoded once into scratch and applied to every token, and the dot
-// accumulates in the same order as MatVecQ4_0, so results are bit-identical
-// to per-token MatVecQ4_0. (Decoding interleaved with the dot scored ~2x
-// slower at tokens>=11: the token-inner loop re-slices x per element.)
+// dst[t*rows+i] = dot(dequant(row i), x[t*cols:(t+1)*cols]). It runs the
+// per-token integer vec_dot (activations quantized once per token, weights
+// re-read per token), so results are identical to per-token
+// MatVecQ4_0Parallel. A tiled GEMM that holds each unpacked weight block
+// in registers across tokens (llama.cpp's llamafile sgemm) is future work;
+// the previous Go dequantize-row-to-scratch variant only won while the
+// per-token kernel converted every weight to float.
 func MatMulQ4_0Parallel(dst []float32, w []byte, x []float32, tokens, rows, cols, workers int) error {
 	if tokens <= 0 || rows <= 0 || cols <= 0 || cols%Q4_0BlockValues != 0 {
 		return fmt.Errorf("%w: tokens %d rows %d cols %d (cols must be a positive multiple of %d)", ErrLayout, tokens, rows, cols, Q4_0BlockValues)
@@ -125,29 +137,11 @@ func MatMulQ4_0Parallel(dst []float32, w []byte, x []float32, tokens, rows, cols
 	if len(dst) != tokens*rows {
 		return fmt.Errorf("%w: dst %d elements, want %d", ErrLayout, len(dst), tokens*rows)
 	}
-	if tokens == 1 {
-		return MatVecQ4_0(dst, w, x, rows, cols)
-	}
-	runRows(rows, tokens*rows*cols, workers, func(start, end int) {
-		scratch := make([]float32, cols)
-		for i := start; i < end; i++ {
-			// Lengths are prevalidated above, so this cannot fail.
-			_ = DequantQ4_0(scratch, w[i*rowBytes:(i+1)*rowBytes])
-			for t := 0; t < tokens; t++ {
-				xt := x[t*cols : (t+1)*cols]
-				var s float32
-				for blk := 0; blk < blocksPerRow; blk++ {
-					lo := blk * Q4_0BlockValues
-					sb, xb := scratch[lo:], xt[lo:]
-					for j := 0; j < 16; j++ {
-						s += sb[j] * xb[j]
-						s += sb[j+16] * xb[j+16]
-					}
-				}
-				dst[t*rows+i] = s
-			}
+	for t := 0; t < tokens; t++ {
+		if err := MatVecQ4_0Parallel(dst[t*rows:(t+1)*rows], w, x[t*cols:(t+1)*cols], rows, cols, workers); err != nil {
+			return err
 		}
-	})
+	}
 	return nil
 }
 

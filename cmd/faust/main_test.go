@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
 	"faust/internal/format/fixture"
+	"faust/internal/session"
 	"github.com/abrander/gguf"
 )
 
@@ -192,8 +194,10 @@ func TestRunShowsEffectiveSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Trailing space pins the exact number ("threads=1" would also match
+	// inside "threads=12").
 	for _, want := range []string{
-		"context=512", "threads=1", "kv-block-tokens=16", "memory-budget=unset", "gc-percent=default",
+		"context=512", fmt.Sprintf("threads=%d ", session.DefaultThreads()), "kv-block-tokens=16", "memory-budget=unset", "gc-percent=default",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("settings line missing %q:\n%s", want, stderr)

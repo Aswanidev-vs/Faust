@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"faust/internal/kern"
+	"faust/internal/native"
 	"faust/internal/quant"
 	"faust/internal/tensor"
 )
@@ -102,14 +103,34 @@ func TestMatVecQ8_0MatchesDequantThenScalar(t *testing.T) {
 	if err := kern.ScalarMatVec(want, [][]float32{dq, x}, kern.Attrs{Rows: rows, Cols: cols}); err != nil {
 		t.Fatal(err)
 	}
+	// Deterministic activation-quantization bound (see q4_0_test): per
+	// element error <= max|x_blk|/254 with 32-value blocks.
 	for i := range want {
-		if diff := math.Abs(float64(got[i] - want[i])); diff > 1e-4 {
-			t.Fatalf("MatVecQ8_0[%d] = %g, want %g (diff %g)", i, got[i], want[i], diff)
+		var bound float64
+		for blk := 0; blk < blocksPerRow; blk++ {
+			var maxX, sumW float64
+			for j := 0; j < quant.Q8_0BlockValues; j++ {
+				idx := blk*quant.Q8_0BlockValues + j
+				if a := math.Abs(float64(x[idx])); a > maxX {
+					maxX = a
+				}
+				sumW += math.Abs(float64(dq[i*cols+idx]))
+			}
+			bound += maxX / 254 * sumW
+		}
+		if diff := math.Abs(float64(got[i] - want[i])); diff > bound+1e-4 {
+			t.Fatalf("MatVecQ8_0[%d] = %g, want %g (diff %g > bound %g)", i, got[i], want[i], diff, bound)
 		}
 	}
 
-	if allocs := testing.AllocsPerRun(100, func() { _ = quant.MatVecQ8_0(got, w, x, rows, cols) }); allocs != 0 {
-		t.Errorf("MatVecQ8_0 allocs = %g, want 0", allocs)
+	// See TestMatVecQ4_0MatchesDequantThenScalar for the native-tier
+	// single-allocation allowance (purego.SyscallN argument slice).
+	wantAllocs := 0.0
+	if native.Available() {
+		wantAllocs = 1
+	}
+	if allocs := testing.AllocsPerRun(100, func() { _ = quant.MatVecQ8_0(got, w, x, rows, cols) }); allocs != wantAllocs {
+		t.Errorf("MatVecQ8_0 allocs = %g, want %g", allocs, wantAllocs)
 	}
 }
 

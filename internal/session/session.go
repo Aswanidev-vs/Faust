@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"runtime"
 
 	"faust/internal/kern"
 	"faust/internal/kvcache"
@@ -64,8 +65,19 @@ type options struct {
 	blockTokens int // KV cache block size (0 = kvcache default)
 }
 
-// WithThreads sets the worker count for wide MatVec ops. 1 keeps the
-// single-threaded path (the default: per-call goroutines allocate).
+// DefaultThreads is the worker count used when WithThreads is not given:
+// every logical CPU, capped at 16. Like llama.cpp's decode threadpool it
+// defaults to the machine (a single-threaded default made generation
+// ~3x slower for no correctness benefit: row-split matvecs compute each
+// row's dot in the same order regardless of worker count, so tokens are
+// unchanged). runRows still serializes small ops below its work
+// threshold, so tiny models pay no fan-out cost.
+func DefaultThreads() int {
+	return min(max(runtime.NumCPU(), 1), 16)
+}
+
+// WithThreads sets the worker count for wide MatVec ops. Omitting it
+// selects DefaultThreads; 1 keeps the single-threaded path.
 func WithThreads(n int) Option {
 	return func(o *options) error {
 		if n <= 0 {
@@ -112,10 +124,14 @@ func NewSession(m *Model, bpe *tokenizer.BPE, sampling Sampling, ctxLen int, opt
 		return nil, err
 	}
 	kvWidth := m.kvHeads * m.headDim
+	threads := o.threads
+	if threads <= 0 {
+		threads = DefaultThreads()
+	}
 	s := &Session{
 		m: m, bpe: bpe, sampling: sampling, ctxLen: ctxLen, kv: kv,
 		rng:     rand.New(rand.NewSource(sampling.Seed)),
-		threads: max(o.threads, 1),
+		threads: threads,
 		x:       make([]float32, m.hidden),
 		h:       make([]float32, m.hidden),
 		q:       make([]float32, m.hidden),

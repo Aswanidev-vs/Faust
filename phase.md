@@ -140,6 +140,8 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 - [x] Cache-aware k-blocked MatMul (`MatMulBlocked`, 256³ = 13.3 ms) and multithreaded MatVec (`MatVecParallel`, 4 workers 0.58 ms vs 2.01 ms scalar = 3.5×; SIMD+parallel 0.36 ms = 5.6×). Parallel path allocates 9 objects/call (per-call goroutines) → explicit API, not the default.
 - [x] GC config from B8 applied in `faust.Open` when a budget is set: `SetGCPercent(200)` + `SetMemoryLimit` (GC always on).
 - [ ] archsimd Int8x32 for Q8_0 (portable simd lacks int8 widening MAC; Phase-0 finding) and remaining quant types (Q4_0…Q6_K).
+- [x] llama.cpp-style integer vec_dot for Q4_0/Q8_0/Q6_K (2026-12-14): activations quantized once per matvec to Q8_0/Q8_K int8 blocks, weights dotted with AVX2 maddubs/madd in `internal/native/csrc/faustkern.c` (purego SyscallN, `make native`; Go integer tier in `internal/quant/q8act.go` is the identical-spec fallback). Measured on Ryzen 5 5600H: Q4_0 7680×2048 3.63→1.76 ms (1 thread), Q6_K 2048² 1.33→0.35 ms; LFM3-1.7B end-to-end decode 2.2→13.2 tok/s at defaults (session default threads is now NumCPU capped at 16). MatMul prefill for Q8_0/Q6_K no longer dequantizes whole matrices to F32 per call.
+- [ ] Tiled GEMM prefill (llama.cpp llamafile sgemm analogue), persistent threadpool, and in-place KV attention (no per-token Gather copy) — the remaining decode/prefill gaps vs llama.cpp.
 - [ ] Per-worker scratch pool to make multithreaded execution allocation-free, then adopt it in the runtime behind a measured threshold.
 - [ ] FFI decision: B3 measured scalar wins at n=32 and C wins at n=4096 (phase.md §1.3); no row-granularity ≥2× CGO proof yet → stay pure-Go, revisit with fused kernels.
 - [ ] Exit criteria: SIMD tier correctness vs scalar oracle ✅ (differential tests in both builds); quant kernels beat dequantize-then-Gonum on allocation counters ✅ (Q8_0: 0 allocs vs dequant temp); 0 hot-path allocs/token ⏳ (parallel path pending pool).
@@ -149,10 +151,10 @@ Key decisions: bbredesen/go-vk (primary-conditional), christerso/vulkan-go, abra
 ## 7. Partial — Phase 5: Vulkan backend
 
 - [x] Device manager v1 (`internal/vkbackend`, `faust_vulkan` tag): instance creation, physical-device enumeration, API/driver version reporting, registered into `hw`; `faust devices` reports real GPUs (verified on host: AMD Radeon 1.3.260 + GTX 1650 1.4.357). Feature/limit probe is PoC-verified (`poc/vulkan`) but not yet in vkbackend.
-- [ ] Suballocator (VMA-lite), descriptor pool, pipeline cache, command/queue scheduler.
-- [ ] SPIR-V shaders (Slang/glslc toolchain; glslangValidator available).
-- [ ] GPU kernels: MatMul, quantized MatMul, MatVec, attention, softmax, RMSNorm, RoPE, quant/dequant, convolution, elementwise, fused transformer ops.
-- [ ] Hybrid CPU/GPU scheduler (cost model, §9.4).
+- [x] GPU offload path (2026-12-14, parallel agents + DeepSeek review): device manager with lazy init + discrete-first selection, 85%-of-device-local-heap budget minus live bytes, per-weight device-local buffers (packed upload via staging, 4-byte-padded ranges), descriptor pool with freed sets, persistent device-local activation/output buffers with host staging copies in the same command buffer, one fence (2 s timeout → dead-device CPU fallback). Session placement: `Model.OffloadGPULayers` (last N / all fitting, output matrix included, rollback on error), `faust.WithGPUOffloadLayers`, CLI `--gpu-layers`. Registration single-sourced in `faust_vulkan.go` (tag-gated).
+- [x] SPIR-V shaders via glslangValidator (`internal/vkbackend/shaders/`, `make shaders`): quantized MatVec + prefill MatMul (all tokens per dispatch) for Q4_0/Q6_K, word-load unpack (4 values/thread), workgroup-per-row reduction. Verified vs dequant oracle on GTX 1650.
+- [ ] Suballocator (VMA-lite), pipeline cache, command/queue scheduler (whole-graph batching), tiled GEMM, remaining GPU kernels (attention, softmax, RMSNorm, RoPE, fused transformer ops).
+- [ ] Hybrid CPU/GPU scheduler (cost model, §9.4). Measured on GTX 1650: GPU decode ~11 tok/s vs CPU ~15–27, prefill ~17 vs ~15–31 tok/s (thermal variance) — offload is opt-in only until graph-batched submission + subgroup kernels land; CPU stays the placement default.
 - [ ] macOS/MoltenVK matrix (P8) — subgroup/timeline/float16/push-constant limits.
 - [ ] Exit criteria: compute dispatch+readback on real GPU; placement wins only where measured; graceful CPU fallback.
 

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"faust/internal/native"
 	"faust/internal/tensor"
 )
 
@@ -48,31 +49,9 @@ func DequantQ6_K(dst []float32, src []byte) error {
 	return nil
 }
 
-func dotQ6_KRow(row []byte, x []float32) float32 {
-	blocksPerRow := len(row) / Q6_KBlockBytes
-	var sum float32
-	for blk := 0; blk < blocksPerRow; blk++ {
-		b := row[blk*Q6_KBlockBytes:]
-		d := F16ToF32(binary.LittleEndian.Uint16(b[208:210]))
-		ql, qh, sc := b[:128], b[128:192], b[192:208]
-		xb := x[blk*Q6_KBlockValues:]
-		for n := 0; n < Q6_KBlockValues; n += 128 {
-			for l := 0; l < 32; l++ {
-				is := l / 16
-				q1 := (int(ql[l]&0x0F) | ((int(qh[l]>>0) & 3) << 4)) - 32
-				q2 := (int(ql[l+32]&0x0F) | ((int(qh[l]>>2) & 3) << 4)) - 32
-				q3 := (int(ql[l]>>4) | ((int(qh[l]>>4) & 3) << 4)) - 32
-				q4 := (int(ql[l+32]>>4) | ((int(qh[l]>>6) & 3) << 4)) - 32
-				sum += d * float32(int8(sc[is])) * float32(q1) * xb[n+l]
-				sum += d * float32(int8(sc[is+2])) * float32(q2) * xb[n+l+32]
-				sum += d * float32(int8(sc[is+4])) * float32(q3) * xb[n+l+64]
-				sum += d * float32(int8(sc[is+6])) * float32(q4) * xb[n+l+96]
-			}
-			ql, qh, sc = ql[64:], qh[32:], sc[8:]
-		}
-	}
-	return sum
-}
+// (The per-element float row kernel was replaced by dotQ6_KRowQ8K in
+// q8act.go: integer codes against Q8_K activations, same algorithm as the
+// AVX2 native kernel.)
 
 func checkQ6KLayout(w []byte, x, dst []float32, rows, cols int) (rowBytes int, err error) {
 	if rows <= 0 || cols <= 0 || cols%Q6_KBlockValues != 0 {
@@ -97,22 +76,47 @@ func MatVecQ6_K(dst []float32, w []byte, x []float32, rows, cols int) error {
 	if err != nil {
 		return err
 	}
+	if native.Q6_KMatVec(dst, w, x, rows, cols) {
+		return nil
+	}
+	act, hold := getQ8K(cols / Q6_KBlockValues)
+	defer putQ8K(hold)
+	quantizeQ8K(x, act)
 	for i := 0; i < rows; i++ {
-		dst[i] = dotQ6_KRow(w[i*rowBytes:(i+1)*rowBytes], x)
+		dst[i] = dotQ6_KRowQ8K(w[i*rowBytes:(i+1)*rowBytes], act)
 	}
 	return nil
 }
 
-// MatVecQ6_KParallel splits output rows across workers; per-element sums
+// MatVecQ6_KParallel splits output rows across workers; per-row results
 // are identical to MatVecQ6_K.
 func MatVecQ6_KParallel(dst []float32, w []byte, x []float32, rows, cols, workers int) error {
 	rowBytes, err := checkQ6KLayout(w, x, dst, rows, cols)
 	if err != nil {
 		return err
 	}
+	if native.Available() {
+		runRows(rows, rows*cols, workers, func(start, end int) {
+			if native.Q6_KMatVec(dst[start:end], w[start*rowBytes:end*rowBytes], x, end-start, cols) {
+				return
+			}
+			// Unreachable with validated lengths; kept so a declined
+			// chunk still produces its rows.
+			act, hold := getQ8K(cols / Q6_KBlockValues)
+			defer putQ8K(hold)
+			quantizeQ8K(x, act)
+			for i := start; i < end; i++ {
+				dst[i] = dotQ6_KRowQ8K(w[i*rowBytes:(i+1)*rowBytes], act)
+			}
+		})
+		return nil
+	}
+	act, hold := getQ8K(cols / Q6_KBlockValues)
+	defer putQ8K(hold)
+	quantizeQ8K(x, act)
 	runRows(rows, rows*cols, workers, func(start, end int) {
 		for i := start; i < end; i++ {
-			dst[i] = dotQ6_KRow(w[i*rowBytes:(i+1)*rowBytes], x)
+			dst[i] = dotQ6_KRowQ8K(w[i*rowBytes:(i+1)*rowBytes], act)
 		}
 	})
 	return nil
